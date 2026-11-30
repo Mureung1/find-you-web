@@ -2,27 +2,32 @@ import os
 from asyncio import Semaphore
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from sqlite3 import Connection, Row
+from typing import Annotated, Literal
+from urllib.parse import unquote
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from google.auth.exceptions import GoogleAuthError
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import auth, claims, management, matching
-from .db import initialize, public_lost_items
+from .db import initialize, owned_found_items, public_lost_items
 from .dependencies import DB, require_location
-from .images import read_uploaded_photo
+from .images import photo_response, read_uploaded_photo
+from .image_search import ImageRanker, catalog_photos
 from .models import (
     CandidateQuery, CandidateResult, Category, Coordinates, FoundRegistration, Location,
-    LostRegistration, PhotoAnalysis, PublicLostItem, RegistrationResult,
+    LostImageKind, LostRegistration, OwnedFoundSummary, PhotoAnalysis, PublicLostItem, RegistrationResult,
 )
 from .neighborhoods import neighborhood_at
 from .photo_description import PhotoDescriber
+from .seed import public_example_source
 from .semantic import TextEncoder
 
 
@@ -43,6 +48,7 @@ async def lifespan(app: FastAPI):
     app.state.text_encoder = TextEncoder(Path(text_model_path)) if text_model_path else None
     photo_model_path = os.environ.get("FIND_YOU_PHOTO_MODEL_PATH", "").strip()
     app.state.photo_describer = PhotoDescriber(Path(photo_model_path)) if photo_model_path else None
+    app.state.image_ranker = ImageRanker(app.state.photo_describer)
     app.state.photo_description_slot = Semaphore(1)
     yield
 
@@ -146,19 +152,110 @@ def list_lost_items(
     region: Annotated[str | None, Query(max_length=80)] = None,
     location_id: Annotated[str | None, Query(max_length=80)] = None,
     category: Category | None = None,
+    include_examples: bool = True,
 ) -> list[PublicLostItem]:
-    return [
-        PublicLostItem(
-            item_id=row["item_id"], title=row["title"], category=row["category"],
-            location=Location(**dict(row)), event_date=row["event_date"], status=row["status"],
-        )
-        for row in public_lost_items(db, q, region, location_id, category)
-    ]
+    rows = public_lost_items(db, q, region, location_id, category, include_examples=include_examples)
+    return [public_lost_post(row) for row in rows]
+
+
+def public_lost_post(row: Row) -> PublicLostItem:
+    return PublicLostItem(
+        item_id=row["item_id"], title=row["title"], category=row["category"],
+        location=Location(**dict(row)), event_date=row["event_date"], status=row["status"],
+        example_source=public_example_source(row["item_id"], row["title"]) if row["owner_id"] is None else None,
+        image_kind=row["image_kind"],
+    )
 
 
 @app.post("/api/lost-items", status_code=201)
 def register_lost_item(item: LostRegistration, request: Request, db: DB) -> RegistrationResult:
     owner_id = auth.registration_owner(request, db)
+    return save_lost_item(db, item, owner_id)
+
+
+@app.get("/api/my/found-items")
+def list_my_found_items(
+    request: Request, db: DB,
+    q: Annotated[str, Query(max_length=100)] = "",
+    region: Annotated[str | None, Query(max_length=80)] = None,
+    location_id: Annotated[str | None, Query(max_length=80)] = None,
+    category: Category | None = None,
+) -> list[OwnedFoundSummary]:
+    owner_id = auth.require_user(request, db)["user_id"]
+    return [owned_found_post(row) for row in owned_found_items(db, owner_id, q, region, location_id, category)]
+
+
+def owned_found_post(row: Row) -> OwnedFoundSummary:
+    return OwnedFoundSummary(
+        item_id=row["item_id"], title=row["title"], category=row["category"],
+        location=Location(**dict(row)), event_date=row["event_date"], status=row["status"],
+    )
+
+
+@app.post("/api/catalog/image-search")
+async def search_catalog_by_image(
+    request: Request, db: DB,
+    view: Literal["all", "lost", "found"] = "all",
+    q: Annotated[str, Query(max_length=100)] = "",
+    region: Annotated[str | None, Query(max_length=80)] = None,
+    location_id: Annotated[str | None, Query(max_length=80)] = None,
+    category: Category | None = None,
+) -> list[OwnedFoundSummary | PublicLostItem]:
+    owner_id = None
+    if view == "found":
+        owner_id = auth.require_user(request, db)["user_id"]
+    elif view == "all" and request.app.state.google_login:
+        user = auth.current_user(db, request.cookies.get(auth.SESSION_COOKIE))
+        if user is not None:
+            owner_id = user["user_id"]
+    photo = await read_uploaded_photo(request)
+    ranker: ImageRanker = request.app.state.image_ranker
+
+    def catalog_rows() -> tuple[list[Row], list[Row]]:
+        lost = [] if view == "found" else public_lost_items(
+            db, q, region, location_id, category, include_examples=view == "all",
+        )
+        found = owned_found_items(db, owner_id, q, region, location_id, category) if owner_id is not None else []
+        return lost, found
+
+    def ranked_posts() -> list[OwnedFoundSummary | PublicLostItem]:
+        lost, found = catalog_rows()
+        order = ranker.rank(photo.content, catalog_photos(db, lost, found, owner_id))
+        if not order:
+            return []
+        # Read the published status again after inference in case a post was hidden or removed.
+        lost, found = catalog_rows()
+        posts: dict[str, OwnedFoundSummary | PublicLostItem] = {row["item_id"]: public_lost_post(row) for row in lost}
+        posts.update((row["item_id"], owned_found_post(row)) for row in found)
+        return [posts[item_id] for item_id in order if item_id in posts]
+
+    slot = request.app.state.photo_description_slot
+    if slot.locked():
+        raise HTTPException(status_code=429, detail="다른 사진을 비교하고 있어요. 잠시 뒤 다시 검색해 주세요.")
+    async with slot:
+        return await run_in_threadpool(ranked_posts)
+
+
+@app.post("/api/lost-items/with-image", status_code=201)
+async def register_lost_item_with_image(
+    request: Request, db: DB,
+    x_lost_item: Annotated[str, Header(max_length=2500)],
+    x_image_kind: Annotated[LostImageKind, Header()],
+) -> RegistrationResult:
+    owner_id = auth.registration_owner(request, db)
+    try:
+        item = LostRegistration.model_validate_json(unquote(x_lost_item, errors="strict"))
+    except (ValidationError, UnicodeError) as error:
+        raise HTTPException(status_code=422, detail="분실글 입력 항목을 확인해 주세요.") from error
+    require_location(db, item.location_id)
+    photo = await read_uploaded_photo(request)
+    return await run_in_threadpool(save_lost_item, db, item, owner_id, (x_image_kind, photo.content))
+
+
+def save_lost_item(
+    db: Connection, item: LostRegistration, owner_id: str | None,
+    image: tuple[LostImageKind, bytes] | None = None,
+) -> RegistrationResult:
     require_location(db, item.location_id)
     item_id = str(uuid4())
     with db:
@@ -169,7 +266,26 @@ def register_lost_item(item: LostRegistration, request: Request, db: DB) -> Regi
             """,
             (item_id, item.location_id, item.category, item.title, item.event_date.isoformat(), item.consent_to_publish, owner_id),
         )
+        if image is not None:
+            db.execute(
+                "INSERT INTO lost_item_images (item_id, kind, content) VALUES (?, ?, ?)",
+                (item_id, *image),
+            )
     return RegistrationResult(item_id=item_id)
+
+
+@app.get("/api/lost-items/{item_id}/image")
+def public_lost_image(item_id: str, db: DB) -> Response:
+    image = db.execute(
+        """
+        SELECT p.content FROM lost_item_images p JOIN items i ON i.item_id = p.item_id
+        WHERE i.item_id = ? AND i.kind = 'lost' AND i.consent_to_publish = 1
+        """,
+        (item_id,),
+    ).fetchone()
+    if image is None:
+        raise HTTPException(status_code=404, detail="공개 이미지를 찾을 수 없어요.")
+    return photo_response(image["content"])
 
 
 @app.post("/api/found-items", status_code=201)

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Image from "next/image";
 import { GoogleLoginPanel } from "@/components/find-you/google-login";
 import styles from "@/components/find-you/google-login.module.css";
 
@@ -12,8 +13,13 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
 
   return (
     <main className={`shell ${styles.page}`} aria-labelledby="login-heading">
-      <h1 id="login-heading" className={styles.title}>로그인</h1>
-      <GoogleLoginPanel googleError={error === "google"} />
+      <div className={styles.card}>
+        <div className={styles.visual}>
+          <Image src="/images/neighborhood-search.webp" alt="" fill
+            sizes="(max-width: 680px) 225px, 380px" className={styles.illustration} />
+        </div>
+        <GoogleLoginPanel googleError={error === "google"} />
+      </div>
     </main>
   );
 }

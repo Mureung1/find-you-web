@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 import { useLocations } from "@/hooks/use-locations";
@@ -151,6 +152,17 @@ function ItemCard({ item, reload }: { item: OwnedItem; reload: () => void }) {
         </>
       ) : (
         <>
+          {item.kind === "lost" && item.image_kind && (
+            <div className={styles.lostPhoto}>
+              <Image src={`/api/${path}/lost-image`}
+                alt={item.image_kind === "illustration" ? "분실글 참고 이미지" : "분실글 첨부 사진"}
+                width={140} height={140} unoptimized />
+              <button type="button" className="text-button" disabled={busy}
+                onClick={() => void change(() => requestApi(path + "/lost-image", { method: "DELETE" }))}>
+                첨부 이미지 삭제
+              </button>
+            </div>
+          )}
           {item.kind === "found" && (
             <>
               <div className={styles.details}><p>{item.features}</p></div>

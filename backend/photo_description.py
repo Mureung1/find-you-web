@@ -171,13 +171,20 @@ class PhotoDescriber:
         means = self.torch.stack([vectors.mean(dim=0) for vectors in vectors.split([len(group) for group in groups])])
         return tuple(labels), self.torch.nn.functional.normalize(means)
 
-    def describe(self, photo: bytes) -> PhotoDescription:
+    def _pixels(self, photo: bytes) -> Tensor:
         with Image.open(BytesIO(photo)) as source:
             side = max(source.size)
-            square = ImageOps.pad(source, (side, side), color="white")
-            pixels = self.preprocess(square).unsqueeze(0)
+            square = ImageOps.pad(source.convert("RGB"), (side, side), color="white")
+            return self.preprocess(square)
+
+    def image_vectors(self, photos: list[bytes]) -> list[list[float]]:
         with self.torch.inference_mode():
-            vector = self.model.encode_image(pixels, normalize=True)[0]
+            pixels = self.torch.stack([self._pixels(photo) for photo in photos])
+            return self.model.encode_image(pixels, normalize=True).tolist()
+
+    def describe(self, photo: bytes) -> PhotoDescription:
+        with self.torch.inference_mode():
+            vector = self.model.encode_image(self._pixels(photo).unsqueeze(0), normalize=True)[0]
             (item, confidence), (alternative, _) = _top(vector, *self.items, count=2, scale=100)
             category = ITEMS[item][0]
             if category is None or confidence < 0.35:

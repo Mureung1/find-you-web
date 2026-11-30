@@ -1,5 +1,62 @@
+from datetime import date
 from pathlib import Path
 from sqlite3 import Connection
+from typing import NamedTuple
+
+from .models import PublicExampleSource
+
+
+class DemoLostPost(NamedTuple):
+    location_id: str
+    category: str
+    title: str
+    event_date: str
+    status: str
+    source: str
+    found_on: str
+    photo_file: str
+
+
+# The names and reference dates come from the team's November 2026 police export.
+# Locations, loss dates and statuses describe fictional scenarios.
+DEMO_LOST_POSTS = {
+    "demo-lost-01": DemoLostPost(
+        "mapo-seongsan", "electronics", "흰색 무선 이어폰", "2026-11-21", "searching", "portal", "2026-11-07",
+        "white-earbuds.webp",
+    ),
+    "demo-lost-02": DemoLostPost(
+        "mapo-yeonnam", "wallet", "갈색 장지갑", "2026-11-20", "searching", "police", "2026-11-04",
+        "brown-wallet.webp",
+    ),
+    "demo-lost-03": DemoLostPost(
+        "mapo-sangam", "accessory", "검정색 접이식 우산", "2026-11-20", "searching", "portal", "2026-11-05",
+        "black-folding-umbrella.webp",
+    ),
+    "demo-lost-04": DemoLostPost(
+        "mapo-seongsan", "card", "초록색 교통카드", "2026-11-19", "searching", "police", "2026-11-07",
+        "green-transit-card.webp",
+    ),
+    "demo-lost-05": DemoLostPost(
+        "seodaemun-sinchon", "bag", "보라색 백팩", "2026-11-18", "returned", "portal", "2026-11-01",
+        "purple-backpack.webp",
+    ),
+    "demo-lost-06": DemoLostPost(
+        "mapo-yeonnam", "clothing", "회색 목도리", "2026-11-17", "searching", "portal", "2026-11-07",
+        "gray-scarf.webp",
+    ),
+}
+PUBLIC_DATA_SOURCES = {
+    "portal": ("경찰청 포털기관 습득물정보", "https://www.data.go.kr/data/15057670/openapi.do"),
+    "police": ("경찰청 습득물정보", "https://www.data.go.kr/data/15058696/openapi.do"),
+}
+
+
+def public_example_source(item_id: str, title: str) -> PublicExampleSource | None:
+    post = DEMO_LOST_POSTS.get(item_id)
+    if post is None or post.title != title:
+        return None
+    name, url = PUBLIC_DATA_SOURCES[post.source]
+    return PublicExampleSource(name=name, url=url, found_on=date.fromisoformat(post.found_on))
 
 
 def migrate_demo_locations(db: Connection) -> None:
@@ -27,18 +84,18 @@ def seed_demo(db: Connection) -> None:
     )
     db.executemany(
         """
-        INSERT OR IGNORE INTO items
+        INSERT INTO items
             (item_id, kind, location_id, category, title, event_date, consent_to_publish, status)
-        VALUES (?, 'lost', ?, ?, ?, ?, 1, ?)
+        VALUES (:item_id, 'lost', :location_id, :category, :title, :event_date, 1, :status)
+        ON CONFLICT(item_id) DO UPDATE SET
+            location_id = excluded.location_id,
+            category = excluded.category,
+            title = excluded.title,
+            event_date = excluded.event_date,
+            status = excluded.status
+        WHERE items.kind = 'lost' AND items.owner_id IS NULL
         """,
-        [
-            ("demo-lost-01", "mapo-seongsan", "electronics", "흰색 무선 이어폰", "2026-11-21", "searching"),
-            ("demo-lost-02", "mapo-yeonnam", "wallet", "검정색 반지갑", "2026-11-20", "searching"),
-            ("demo-lost-03", "mapo-sangam", "accessory", "연두색 텀블러", "2026-11-20", "searching"),
-            ("demo-lost-04", "mapo-seongsan", "card", "파란색 교통카드", "2026-11-19", "searching"),
-            ("demo-lost-05", "seodaemun-sinchon", "bag", "남색 에코백", "2026-11-18", "returned"),
-            ("demo-lost-06", "mapo-yeonnam", "clothing", "회색 니트 장갑", "2026-11-17", "searching"),
-        ],
+        ({**post._asdict(), "item_id": item_id} for item_id, post in DEMO_LOST_POSTS.items()),
     )
     db.execute(
         """

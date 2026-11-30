@@ -9,6 +9,7 @@ from threading import Thread
 from time import monotonic, sleep
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import uvicorn
@@ -26,8 +27,8 @@ FEATURES = "손잡이에 별 스티커"
 QUERY = {"location_id": "mapo-seongsan", "category": "accessory", "features": "스티커 별 손잡이에"}
 
 
-def test_photo(*, captured: str | None = None, format: str = "JPEG") -> bytes:
-    image = Image.new("RGB", (8, 8), "green")
+def test_photo(*, captured: str | None = None, format: str = "JPEG", color: str = "green") -> bytes:
+    image = Image.new("RGB", (8, 8), color)
     exif = image.getexif()
     exif[ExifTags.Base.Model] = "Private camera information"
     exif[ExifTags.Base.DateTime] = "2025:12:13 18:02:34"
@@ -73,8 +74,8 @@ class LiveAPI(unittest.TestCase):
         if not server.started:
             raise RuntimeError("Isolated FastAPI server did not start")
 
-    def request(self, path, *, actor=None, method="GET", body=None, code=200, origin=ORIGIN, media=None):
-        headers = {"Origin": origin}
+    def request(self, path, *, actor=None, method="GET", body=None, code=200, origin=ORIGIN, media=None, extra_headers=None):
+        headers = {"Origin": origin, **(extra_headers or {})}
         if actor:
             headers["Cookie"] = f"{auth.SESSION_COOKIE}={self.tokens[actor]}"
         if body is not None:
@@ -192,6 +193,186 @@ class LiveAPI(unittest.TestCase):
         with closing(connect(self.db_path)) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM item_photos WHERE item_id = ?", (item_id,)).fetchone())
 
+    def test_public_examples_have_source_and_match_the_catalog_filters(self):
+        posts = self.request("/api/lost-items")
+        examples = [row for row in posts if row["example_source"] is not None]
+        self.assertEqual(len(examples), 6)
+        wallet, = self.request("/api/lost-items?category=wallet&location_id=mapo-yeonnam")
+        self.assertEqual(wallet["title"], "갈색 장지갑")
+        self.assertEqual(wallet["example_source"], {
+            "name": "경찰청 습득물정보",
+            "url": "https://www.data.go.kr/data/15058696/openapi.do",
+            "found_on": "2026-11-04",
+        })
+        for example in examples:
+            self.assertEqual(set(example), {
+                "item_id", "title", "category", "location", "event_date", "status", "example_source", "image_kind",
+            })
+        board_wallets = "/api/lost-items?include_examples=false&category=wallet&location_id=mapo-yeonnam"
+        self.assertEqual(self.request(board_wallets), [])
+
+    def test_board_images_respect_consent_and_can_be_removed(self):
+        board = "/api/lost-items?include_examples=false"
+        item = {"location_id": "mapo-seongsan", "category": "clothing", "title": "빨간 모자 사진 테스트",
+                "event_date": "2026-01-01", "consent_to_publish": False}
+        file = test_photo(captured="2025:12:11 23:50:10")
+
+        def attach(item, kind, *, body=file, code=201, actor="finder"):
+            return self.request("/api/lost-items/with-image", actor=actor, method="POST",
+                                body=body, media="image/jpeg", code=code, extra_headers={
+                                    "X-Lost-Item": quote(json.dumps(item, ensure_ascii=False), safe=""),
+                                    "X-Image-Kind": kind,
+                                })
+
+        attach(item, "uploaded", actor=None, code=401)
+        attach(item, "uploaded", body=b"incorrect format", code=422)
+        with closing(connect(self.db_path)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM items WHERE title = ?", (item["title"],)).fetchone())
+        item_id = attach(item, "uploaded")["item_id"]
+        public_path = f"/api/lost-items/{item_id}/image"
+        owner_path = f"/api/my/items/{item_id}"
+        self.request(public_path, code=404)
+        self.request(f"{owner_path}/lost-image", actor="other", code=404)
+        self.request(f"{owner_path}/lost-image", actor="reviewer", code=404)
+        content, headers = self.request(f"{owner_path}/lost-image", actor="finder")
+        self.assertEqual(headers.get_content_type(), "image/jpeg")
+        self.assertIn("no-store", headers["Cache-Control"])
+        with Image.open(BytesIO(content)) as image:
+            self.assertEqual(len(image.getexif()), 0)
+        own = next(row for row in self.request("/api/my/items", actor="finder") if row["item_id"] == item_id)
+        self.assertEqual(own["image_kind"], "uploaded")
+
+        edit = {**item, "kind": "lost", "status": "searching", "consent_to_publish": True}
+        self.request(owner_path, actor="finder", method="PUT", body=edit)
+        registered = next(row for row in self.request(board) if row["item_id"] == item_id)
+        self.assertEqual(registered["image_kind"], "uploaded")
+        self.assertEqual(self.request(public_path)[0], content)
+        self.request(owner_path, actor="finder", method="PUT", body={**edit, "consent_to_publish": False})
+        self.request(public_path, code=404)
+        self.request(f"{owner_path}/lost-image", actor="finder", method="DELETE")
+        self.request(f"{owner_path}/lost-image", actor="finder", code=404)
+        self.request(owner_path, actor="finder", method="DELETE")
+        self.request("/api/lost-items/demo-found-01/image", code=404)
+
+        illustration = attach({**item, "title": "초록 모자 참고 이미지 테스트", "consent_to_publish": True}, "illustration")
+        picture_id = illustration["item_id"]
+        public_post = next(row for row in self.request(board) if row["item_id"] == picture_id)
+        self.assertEqual(public_post["image_kind"], "illustration")
+        self.request(f"/api/my/items/{picture_id}", actor="finder", method="DELETE")
+        self.request(f"/api/lost-items/{picture_id}/image", code=404)
+
+    def test_catalog_search_accepts_korean_aliases_and_neighborhood_filters(self):
+        for query in ("검정 우산", "검은 우산", "검은색 우산", "까만 우산", "흑색 우산", "블랙 우산",
+                      "BLACK 우산", "검은접이식우산"):
+            with self.subTest(query=query):
+                encoded = quote(query)
+                posts = self.request(f"/api/lost-items?q={encoded}&location_id=mapo-sangam")
+                self.assertEqual([post["item_id"] for post in posts], ["demo-lost-03"])
+                self.assertEqual(self.request(f"/api/lost-items?q={encoded}&location_id=mapo-yeonnam"), [])
+        aliases = [
+            ("하얀 블루투스 이어폰", "demo-lost-01"),
+            ("IVORY 이어폰", "demo-lost-01"),
+            ("WHITE 이어폰", "demo-lost-01"),
+            ("BROWN 장지갑", "demo-lost-02"),
+            ("민트 교통카드", "demo-lost-04"),
+            ("퍼플 배낭", "demo-lost-05"),
+            ("GREY 목도리", "demo-lost-06"),
+        ]
+        for query, expected in aliases:
+            with self.subTest(query=query):
+                posts = self.request("/api/lost-items?q=" + quote(query))
+                self.assertEqual([post["item_id"] for post in posts], [expected])
+        self.assertEqual(self.request("/api/lost-items?q=" + quote("빨간 우산")), [])
+
+    def test_catalog_color_aliases_keep_unrelated_words_searchable(self):
+        public = {
+            "location_id": "mapo-sangam", "category": "electronics", "title": "남성용 블루투스 스피커",
+            "event_date": "2026-01-01", "consent_to_publish": True,
+        }
+        art = {**public, "category": "other", "title": "검정 색연필 세트"}
+        for item in (public, art):
+            row = self.request("/api/lost-items", actor="finder", body=item, method="POST", code=201)
+            self.addCleanup(self.request, f"/api/my/items/{row['item_id']}", actor="finder", method="DELETE")
+        path = "/api/lost-items?q="
+        self.assertEqual(self.request(path + quote("NAVY 스피커")), [])
+        self.assertEqual(self.request(path + quote("파랑 스피커")), [])
+        self.assertEqual(self.request(path + quote("남성용 블루투스"))[0]["title"], public["title"])
+        self.assertEqual(self.request(path + quote("BLACK 색연필"))[0]["title"], art["title"])
+
+    def test_catalog_photo_search_ranks_only_visible_images_and_uses_keyword_aliases(self):
+        location = "mapo-sangam"
+        draft = {"location_id": location, "category": "accessory", "event_date": "2026-01-01"}
+        green = test_photo(color="green")
+        red = test_photo(color="red")
+        blue = test_photo(color="blue")
+
+        def register_lost(title, photo, *, public=True):
+            item = {**draft, "title": title, "consent_to_publish": public}
+            row = self.request("/api/lost-items/with-image", actor="finder", method="POST",
+                               body=photo, media="image/jpeg", code=201, extra_headers={
+                                   "X-Lost-Item": quote(json.dumps(item, ensure_ascii=False), safe=""),
+                                   "X-Image-Kind": "uploaded",
+                               })
+            self.addCleanup(self.request, f"/api/my/items/{row['item_id']}", actor="finder", method="DELETE")
+            return row["item_id"]
+
+        def register_found(actor, photo):
+            item = {**draft, "title": "사진 검색 습득물", "features": "공개되지 않는 일련번호"}
+            row = self.request("/api/found-items", actor=actor, method="POST", body=item, code=201)
+            path = f"/api/my/items/{row['item_id']}"
+            self.addCleanup(self.request, path, actor=actor, method="DELETE")
+            self.request(path + "/photos", actor=actor, method="POST", body=photo, media="image/jpeg", code=201)
+            return row["item_id"]
+
+        bottle = register_lost("초록 물병 검색 점검", green)
+        umbrella = register_lost("빨간 우산 검색 점검", red)
+        register_lost("공개하지 않은 물병", green, public=False)
+        own = register_found("finder", blue)
+        register_found("other", green)
+        text_query = self.request("/api/lost-items?include_examples=false&q=" + quote("텀블러"))
+        self.assertEqual([(row["item_id"], row["title"]) for row in text_query], [(bottle, "초록 물병 검색 점검")])
+
+        endpoint = "/api/catalog/image-search"
+        upload = {"method": "POST", "media": "image/jpeg", "body": green}
+        lost_path = f"{endpoint}?view=lost&location_id={location}"
+        visible = self.request(lost_path, **upload)
+        self.assertEqual([row["item_id"] for row in visible], [bottle, umbrella])
+        self.assertEqual([row["item_id"] for row in self.request(lost_path + "&q=" + quote("텀블러"), **upload)], [bottle])
+        self.assertEqual(self.request(endpoint + "?view=lost&location_id=mapo-yeonnam", **upload), [])
+        self.request(endpoint + "?view=found", code=401, **upload)
+        owned, = self.request(endpoint + "?view=found", actor="finder", **upload)
+        self.assertEqual(owned["item_id"], own)
+        self.assertEqual(owned["kind"], "found")
+        self.assertNotIn("features", owned)
+        self.assertNotIn("photo_positions", owned)
+        guest_home = self.request(endpoint + "?view=all", **upload)
+        self.assertNotIn(own, [row["item_id"] for row in guest_home])
+        self.assertIn("demo-lost-03", [row["item_id"] for row in guest_home])
+        signed_in_home = self.request(endpoint + "?view=all", actor="finder", **{**upload, "body": blue})
+        self.assertEqual(signed_in_home[0]["item_id"], own)
+        self.request(endpoint, method="POST", body=b"broken photo", media="image/jpeg", code=422)
+
+    def test_found_catalog_is_owner_only_and_searches_safe_fields(self):
+        draft = {
+            "location_id": "mapo-sangam", "category": "electronics", "title": "검정색 휴대폰 검색 테스트",
+            "event_date": "2026-01-01", "features": "비공개일련번호567",
+        }
+        item = self.request("/api/found-items", actor="finder", body=draft, method="POST", code=201)
+        item_id = item["item_id"]
+        self.addCleanup(self.request, f"/api/my/items/{item_id}", actor="finder", method="DELETE")
+        query = "?q=" + quote("검은 스마트폰") + "&location_id=mapo-sangam"
+        self.assertEqual(self.request("/api/lost-items" + query, actor="finder"), [])
+        endpoint = "/api/my/found-items"
+        self.request(endpoint + query, code=401)
+        self.assertEqual(self.request(endpoint + query, actor="other"), [])
+        self.assertEqual(self.request(endpoint + query, actor="reviewer"), [])
+        match, = self.request(endpoint + query, actor="finder")
+        self.assertEqual(match["item_id"], item_id)
+        self.assertEqual(match["kind"], "found")
+        self.assertEqual(set(match), {"kind", "item_id", "title", "category", "location", "event_date", "status"})
+        self.assertEqual(self.request(endpoint + "?q=" + quote("BLACK 휴대전화"), actor="finder"), [match])
+        self.assertEqual(self.request(endpoint + "?q=" + quote(draft["features"]), actor="finder"), [])
+
     def test_consent_edit_and_delete(self):
         item = {"location_id": "mapo-seongsan", "category": "bag", "title": "공개 동의 테스트 가방",
                 "event_date": "2026-01-01", "consent_to_publish": False}
@@ -203,12 +384,31 @@ class LiveAPI(unittest.TestCase):
         self.request(path, actor="finder", method="PUT", body=edit)
         public = next(row for row in self.request("/api/lost-items") if row["item_id"] == item_id)
         self.assertEqual(public["status"], "returned")
+        self.assertIsNone(public["example_source"])
         self.assertNotIn("owner_id", public)
         self.request(path, actor="finder", method="DELETE")
         self.assertNotIn(item_id, {row["item_id"] for row in self.request("/api/lost-items")})
 
 
 class TeamData(unittest.TestCase):
+    def test_refreshing_demo_posts_keeps_visibility_and_other_posts(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db_path = root / "demo.sqlite3"
+        initialize(db_path)
+        with closing(connect(db_path)) as db, db:
+            db.execute("UPDATE items SET title = '검정색 반지갑', consent_to_publish = 0 WHERE item_id = 'demo-lost-02'")
+            db.execute("""
+                INSERT INTO items (item_id, kind, location_id, category, title, event_date, consent_to_publish, status)
+                VALUES ('other-lost', 'lost', 'mapo-yeonnam', 'wallet', '분실 지갑', '2026-11-20', 1, 'searching')
+            """)
+        initialize(db_path)
+        with closing(connect(db_path)) as db:
+            rows = db.execute("""
+                SELECT title, consent_to_publish FROM items
+                WHERE item_id IN ('demo-lost-02', 'other-lost') ORDER BY item_id
+            """).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [("갈색 장지갑", 0), ("분실 지갑", 1)])
+
     def test_old_sqlite_keeps_items_and_photos(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         db_path = root / "old.sqlite3"

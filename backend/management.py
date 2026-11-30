@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, HTTPException, Request, Response
 from . import auth
 from .claims import ensure_item_editable, remove_pending_candidate
 from .dependencies import DB, require_location, write_transaction
-from .images import MAX_PHOTOS, PHOTO_TYPES, read_uploaded_photo
+from .images import MAX_PHOTOS, PHOTO_TYPES, photo_response, read_uploaded_photo
 from .models import FoundRegistration, LostRegistration
 
 
@@ -47,6 +47,7 @@ def my_items(request: Request, db: DB) -> list[dict]:
         """
         SELECT i.item_id, i.kind, i.title, i.category, i.event_date, i.status, i.location_id,
                i.features, i.consent_to_publish, l.region, l.dong,
+               (SELECT p.kind FROM lost_item_images p WHERE p.item_id = i.item_id AND i.kind = 'lost') AS image_kind,
                EXISTS (SELECT 1 FROM claims c WHERE c.approved_item_id = i.item_id AND c.status = 'approved') AS locked
         FROM items i JOIN locations l ON l.location_id = i.location_id
         WHERE i.owner_id = ?
@@ -127,15 +128,30 @@ def read_photo(item_id: str, position: int, request: Request, db: DB) -> Respons
     ).fetchone()
     if photo is None or photo["content_type"] not in PHOTO_TYPES.values():
         raise HTTPException(status_code=404, detail="사진을 찾을 수 없어요.")
-    return Response(
-        content=photo["content"], media_type=photo["content_type"],
-        headers={
-            "Cache-Control": "private, no-store",
-            "Content-Disposition": "inline",
-            "Cross-Origin-Resource-Policy": "same-origin",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    return photo_response(photo["content"], photo["content_type"])
+
+
+@router.get("/{item_id}/lost-image")
+def read_lost_image(item_id: str, request: Request, db: DB) -> Response:
+    actor = auth.require_user(request, db)["user_id"]
+    item = require_item(db, item_id, actor)
+    image = db.execute("SELECT content FROM lost_item_images WHERE item_id = ?", (item_id,)).fetchone()
+    if item["kind"] != "lost" or image is None:
+        raise HTTPException(status_code=404, detail="분실물 이미지를 찾을 수 없어요.")
+    return photo_response(image["content"])
+
+
+@router.delete("/{item_id}/lost-image")
+def delete_lost_image(item_id: str, request: Request, db: DB) -> dict[str, bool]:
+    actor = auth.require_user(request, db, write=True)["user_id"]
+    with write_transaction(db):
+        item = require_item(db, item_id, actor)
+        if item["kind"] != "lost":
+            raise HTTPException(status_code=404, detail="분실물 이미지를 찾을 수 없어요.")
+        deleted = db.execute("DELETE FROM lost_item_images WHERE item_id = ?", (item_id,))
+        if deleted.rowcount != 1:
+            raise HTTPException(status_code=404, detail="분실물 이미지를 찾을 수 없어요.")
+    return {"ok": True}
 
 
 @router.post("/{item_id}/photos", status_code=201)

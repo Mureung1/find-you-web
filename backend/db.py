@@ -1,11 +1,11 @@
 import sqlite3
-import unicodedata
 from contextlib import closing
 from pathlib import Path
 
 from .models import CATEGORY_LABELS, Category
 from .neighborhoods import seed_neighborhoods
-from .seed import migrate_demo_locations, seed_demo
+from .search_normalization import normalize_catalog_text, normalize_text
+from .seed import DEMO_LOST_POSTS, migrate_demo_locations, seed_demo
 
 
 SCHEMA = """
@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS item_photos (
     PRIMARY KEY (item_id, position)
 );
 
+CREATE TABLE IF NOT EXISTS lost_item_images (
+    item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('uploaded', 'illustration')),
+    content BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS claims (
     claim_id TEXT PRIMARY KEY NOT NULL,
     claimant_id TEXT NOT NULL REFERENCES users(user_id),
@@ -95,16 +101,13 @@ CREATE INDEX IF NOT EXISTS held_items_location ON items(location_id, category)
 """
 
 
-def normalize_text(value: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
-
-
 def connect(path: Path) -> sqlite3.Connection:
     # FastAPI can run dependency setup, the handler, and cleanup on different worker threads.
     db = sqlite3.connect(path, check_same_thread=False)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     db.create_function("normalize_text", 1, normalize_text, deterministic=True)
+    db.create_function("normalize_catalog_text", 1, normalize_catalog_text, deterministic=True)
     db.create_function("category_label", 1, lambda value: CATEGORY_LABELS.get(value, value), deterministic=True)
     return db
 
@@ -129,22 +132,35 @@ def initialize(path: Path, *, with_demo: bool = True) -> None:
 
 
 def public_lost_items(
-    db: sqlite3.Connection, query: str, region: str | None, location_id: str | None, category: Category | None
+    db: sqlite3.Connection, query: str, region: str | None, location_id: str | None, category: Category | None,
+    *, include_examples: bool = True,
 ) -> list[sqlite3.Row]:
     conditions = ["i.kind = 'lost'", "i.consent_to_publish = 1"]
     values: list[str] = []
-    for column, value in [("l.region", region), ("i.location_id", location_id), ("i.category", category)]:
-        if value:
-            conditions.append(f"{column} = ?")
-            values.append(value)
+    if not include_examples:
+        placeholders = ", ".join("?" for _ in DEMO_LOST_POSTS)
+        conditions.append(f"(i.owner_id IS NOT NULL OR i.item_id NOT IN ({placeholders}))")
+        values.extend(DEMO_LOST_POSTS)
+    apply_catalog_filters(conditions, values, query, region, location_id, category)
+    return db.execute(
+        f"""
+        SELECT i.item_id, i.title, i.category, i.event_date, i.status, i.owner_id, l.location_id, l.region, l.dong,
+               (SELECT p.kind FROM lost_item_images p WHERE p.item_id = i.item_id) AS image_kind
+        FROM items i JOIN locations l ON i.location_id = l.location_id
+        WHERE {' AND '.join(conditions)}
+        ORDER BY i.event_date DESC, i.item_id
+        """,
+        values,
+    ).fetchall()
 
-    searchable_text = """normalize_text(
-        i.title || ' ' || category_label(i.category) || ' ' || l.region || ' ' || l.dong
-    )"""
-    for word in normalize_text(query).split():
-        conditions.append(f"instr({searchable_text}, ?) > 0")
-        values.append(word)
 
+def owned_found_items(
+    db: sqlite3.Connection, owner_id: str, query: str, region: str | None, location_id: str | None,
+    category: Category | None,
+) -> list[sqlite3.Row]:
+    conditions = ["i.kind = 'found'", "i.owner_id = ?"]
+    values = [owner_id]
+    apply_catalog_filters(conditions, values, query, region, location_id, category)
     return db.execute(
         f"""
         SELECT i.item_id, i.title, i.category, i.event_date, i.status, l.location_id, l.region, l.dong
@@ -154,3 +170,20 @@ def public_lost_items(
         """,
         values,
     ).fetchall()
+
+
+def apply_catalog_filters(
+    conditions: list[str], values: list[str], query: str, region: str | None, location_id: str | None,
+    category: Category | None,
+) -> None:
+    for column, value in [("l.region", region), ("i.location_id", location_id), ("i.category", category)]:
+        if value:
+            conditions.append(f"{column} = ?")
+            values.append(value)
+
+    searchable_text = """replace(normalize_catalog_text(
+        i.title || ' ' || category_label(i.category) || ' ' || l.region || ' ' || l.dong
+    ), ' ', '')"""
+    for word in dict.fromkeys(normalize_catalog_text(query).split()):
+        conditions.append(f"instr({searchable_text}, ?) > 0")
+        values.append(word)

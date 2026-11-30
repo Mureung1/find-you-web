@@ -122,3 +122,14 @@
 .claimForm {
   margin-top: 1rem;
 }
+
+.lostPhoto {
+  display: grid;
+  justify-items: start;
+  gap: .45rem;
+}
+
+.lostPhoto img {
+  border-radius: .55rem;
+  object-fit: cover;
+}

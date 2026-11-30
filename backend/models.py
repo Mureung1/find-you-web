@@ -26,6 +26,7 @@ CATEGORY_LABELS = {
 }
 
 LocationID = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+LostImageKind = Literal["uploaded", "illustration"]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=80)]
 Features = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
 
@@ -97,6 +98,12 @@ class RegistrationResult(BaseModel):
     item_id: str
 
 
+class PublicExampleSource(BaseModel):
+    name: str
+    url: str
+    found_on: date
+
+
 class PublicLostItem(BaseModel):
     item_id: str
     title: str
@@ -104,3 +111,15 @@ class PublicLostItem(BaseModel):
     location: Location
     event_date: date
     status: Literal["searching", "returned"]
+    example_source: PublicExampleSource | None = None
+    image_kind: LostImageKind | None = None
+
+
+class OwnedFoundSummary(BaseModel):
+    kind: Literal["found"] = "found"
+    item_id: str
+    title: str
+    category: Category
+    location: Location
+    event_date: date
+    status: Literal["held", "returned"]

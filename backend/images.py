@@ -3,7 +3,7 @@ from datetime import date, datetime
 from io import BytesIO
 from struct import error as StructError
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 
@@ -59,6 +59,18 @@ def _prepare_photo(data: bytes, declared_type: str | None = None, *, read_captur
 
 def sanitize_photo(data: bytes, declared_type: str | None = None) -> bytes:
     return _prepare_photo(data, declared_type).content
+
+
+def photo_response(content: bytes, content_type: str = "image/jpeg") -> Response:
+    return Response(
+        content=content, media_type=content_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": "inline",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 async def read_uploaded_photo(request: Request, *, read_capture_date: bool = False) -> PreparedPhoto:

@@ -7,6 +7,7 @@ WORKDIR /app
 COPY backend/requirements.txt /app/requirements.txt
 RUN python -m pip install --no-cache-dir -r /app/requirements.txt
 COPY backend /app/backend
+COPY public/images/lost-items /app/public/images/lost-items
 RUN groupadd --gid 10001 findyou \
     && useradd --uid 10001 --gid findyou --no-create-home --shell /usr/sbin/nologin findyou \
     && install -d -o findyou -g findyou /data

@@ -7,32 +7,125 @@
 .page {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 24rem);
-  grid-template-rows: auto 1fr;
-  justify-content: center;
-  gap: 1.25rem;
-  padding-block: 2rem;
+  place-items: center;
+  padding-block: 2rem 3rem;
+}
+
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  width: min(100%, 52rem);
+  min-height: 25rem;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 1.35rem;
+  background: white;
+  box-shadow: 0 .7rem 2rem #1d3f3310;
+}
+
+.visual {
+  position: relative;
+  min-height: 100%;
+  border-inline-end: 1px solid var(--line);
+  background: radial-gradient(ellipse at 48% 50%, #f2f8e9 0%, #e1efe5 76%);
+}
+
+.illustration {
+  padding: 1.5rem 1.3rem;
+  object-fit: contain;
+}
+
+.content, .intro, .panel {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
   text-align: center;
 }
 
+.content {
+  align-content: center;
+  gap: 1.25rem;
+  padding: 2.35rem clamp(1.15rem, 3vw, 2.45rem);
+}
+
+.intro {
+  gap: .65rem;
+}
+
+.accountIcon {
+  display: grid;
+  width: 3.25rem;
+  height: 3.25rem;
+  place-items: center;
+  margin-bottom: .14rem;
+  border-radius: .92rem;
+  background: var(--teal-soft);
+  color: var(--teal-dark);
+}
+
 .title {
-  font-size: clamp(1.75rem, 5vw, 2.25rem);
+  font-size: clamp(1.75rem, 5vw, 2.15rem);
   font-weight: 850;
-  line-height: 1.2;
-  letter-spacing: -0.055em;
+  line-height: 1.18;
+  letter-spacing: -.055em;
+}
+
+.intro p, .panel p {
+  color: var(--ink-muted);
+  font-size: .91rem;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.intro strong {
+  color: var(--foreground);
 }
 
 .panel {
+  align-content: center;
+  gap: .7rem;
+  width: 100%;
+  min-height: 2.6rem;
+}
+
+.googleButton {
   display: grid;
-  align-self: center;
   justify-items: center;
-  gap: 0.75rem;
+  min-height: 2.5rem;
   width: 100%;
 }
 
-.panel :global(.form-actions) {
-  justify-content: center;
+.panel :global(.input-error) {
+  width: 100%;
+  border: 1px solid #efcfd4;
+  border-radius: .65rem;
+  background: #fff4f5;
+  padding: .5rem .65rem;
+  color: #952d3a;
+}
+
+.accountActions {
+  display: flex;
   flex-wrap: wrap;
+  justify-content: center;
+  gap: .45rem;
+}
+
+.backLink {
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
+  min-height: 2.5rem;
+  border-radius: 99rem;
+  padding-inline: .7rem;
+  color: var(--teal-dark);
+  font-size: .86rem;
+  font-weight: 700;
+}
+
+.backLink:hover {
+  background: var(--teal-soft);
 }
 
 .unavailableButton:disabled {
@@ -41,9 +134,41 @@
   opacity: 1;
 }
 
-.availabilityMessage {
-  color: var(--ink-muted);
-  font-size: 0.9rem;
-  line-height: 1.5;
-  word-break: keep-all;
+@media (max-width: 680px) {
+  .page {
+    width: calc(100% - 1.5rem);
+    padding-block: 1.1rem 1.6rem;
+  }
+
+  .card {
+    grid-template-columns: minmax(0, 1fr);
+    width: min(100%, 27rem);
+    min-height: 0;
+    border-radius: 1.05rem;
+  }
+
+  .visual {
+    min-height: clamp(8rem, 38vw, 11.5rem);
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .illustration {
+    padding: .48rem;
+  }
+
+  .content {
+    gap: 1rem;
+    padding: 1.3rem .95rem 1.2rem;
+  }
+
+  .accountIcon {
+    width: 2.85rem;
+    height: 2.85rem;
+    border-radius: .78rem;
+  }
+
+  .intro p {
+    max-width: 19rem;
+  }
 }

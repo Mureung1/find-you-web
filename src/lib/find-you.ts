@@ -25,6 +25,23 @@ export interface LostItem {
   location: Location;
   event_date: string;
   status: "searching" | "returned";
+  image_kind?: LostImageKind | null;
+  example_source?: {
+    name: string;
+    url: string;
+    found_on: string;
+  } | null;
+}
+
+export interface OwnedFoundItem extends Pick<LostItem, "item_id" | "title" | "category" | "location" | "event_date"> {
+  kind: "found";
+  status: "held" | "returned";
+}
+
+export type LostImageKind = "uploaded" | "illustration";
+
+export function publicLostImageUrl(itemId: string): string {
+  return `/api/lost-items/${encodeURIComponent(itemId)}/image`;
 }
 
 export class ApiError extends Error {

@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowLeft, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Script from "next/script";
@@ -53,7 +54,7 @@ function GoogleButton({ clientId, origin }: { clientId: string; origin: string }
           <button className={`secondary-button ${styles.unavailableButton}`} type="button" disabled aria-describedby="google-login-availability">
             Google 계정으로 로그인
           </button>
-          <p id="google-login-availability" className={styles.availabilityMessage}>
+          <p id="google-login-availability">
             이 주소에서 Google 로그인을 사용하려면 등록된 HTTPS 주소가 필요해요.
           </p>
         </>
@@ -69,7 +70,7 @@ function GoogleButton({ clientId, origin }: { clientId: string; origin: string }
 
   return (
     <>
-      <div ref={buttonContainer} />
+      <div className={styles.googleButton} ref={buttonContainer} />
       <Script src="https://accounts.google.com/gsi/client" onReady={renderButton}
         onError={() => setError("Google 로그인 버튼을 불러오지 못했습니다.")} />
       {error && <p className="input-error" role="alert">{error}</p>}
@@ -80,6 +81,7 @@ function GoogleButton({ clientId, origin }: { clientId: string; origin: string }
 export function GoogleLoginPanel({ googleError }: { googleError: boolean }) {
   const router = useRouter();
   const session = useSession();
+  const account = session?.user;
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
 
@@ -97,27 +99,40 @@ export function GoogleLoginPanel({ googleError }: { googleError: boolean }) {
   }
 
   return (
-    <section className={styles.panel} aria-label="로그인 상태">
-      {session === undefined && <p role="status">로그인 상태를 확인하고 있어요.</p>}
-      {session === null && <p className="input-error" role="alert">로그인 상태를 불러오지 못했습니다. 새로고침해 주세요.</p>}
-      {session && !session.google_client_id && <p>Google 로그인 설정을 준비 중입니다.</p>}
-      {session?.user && (
-        <>
-          <p><strong>{session.user.display_name}</strong> 계정으로 로그인했어요.</p>
-          {logoutError && <p className="input-error" role="alert">로그아웃에 실패했습니다. 다시 시도해 주세요.</p>}
-          <div className="form-actions">
-            <Link href="/my-items" className="secondary-button">내 글</Link>
-            {session.user.is_admin && <Link href="/claims/review" className="secondary-button">소유 확인 검토</Link>}
-            <button className="primary-button" type="button" disabled={logoutPending} onClick={logout}>로그아웃</button>
-          </div>
-        </>
-      )}
-      {session?.google_client_id && session.origin && !session.user && (
-        <>
-          {googleError && <p className="input-error" role="alert">Google 로그인을 완료하지 못했습니다. 다시 시도해 주세요.</p>}
-          <GoogleButton clientId={session.google_client_id} origin={session.origin} />
-        </>
-      )}
-    </section>
+    <div className={styles.content}>
+      <div className={styles.intro}>
+        <span className={styles.accountIcon}><UserRound size={26} aria-hidden /></span>
+        <h1 id="login-heading" className={styles.title}>{account ? "내 계정" : "로그인"}</h1>
+        <p>{account
+          ? <><strong>{account.display_name}</strong> 계정으로 로그인했어요.</>
+          : "내가 등록한 글과 소유 확인 요청을 관리할 수 있어요."}</p>
+      </div>
+      <section className={styles.panel} aria-label="로그인 상태">
+        {session === undefined && <p role="status">로그인 상태를 확인하고 있어요.</p>}
+        {session === null && <p className="input-error" role="alert">로그인 상태를 불러오지 못했습니다. 새로고침해 주세요.</p>}
+        {session && !session.google_client_id && <p>Google 로그인 설정을 준비 중입니다.</p>}
+        {account && (
+          <>
+            {logoutError && <p className="input-error" role="alert">로그아웃에 실패했습니다. 다시 시도해 주세요.</p>}
+            <div className={styles.accountActions}>
+              <Link href="/my-items" className="primary-button">내 글</Link>
+              {account.is_admin && <Link href="/claims/review" className="secondary-button">소유 확인 검토</Link>}
+              <button className="secondary-button" type="button" disabled={logoutPending} onClick={logout}>
+                {logoutPending ? "로그아웃 중…" : "로그아웃"}
+              </button>
+            </div>
+          </>
+        )}
+        {session?.google_client_id && session.origin && !account && (
+          <>
+            {googleError && <p className="input-error" role="alert">Google 로그인을 완료하지 못했습니다. 다시 시도해 주세요.</p>}
+            <GoogleButton clientId={session.google_client_id} origin={session.origin} />
+          </>
+        )}
+      </section>
+      <Link className={styles.backLink} href="/">
+        <ArrowLeft size={16} aria-hidden />공개 분실글 보기
+      </Link>
+    </div>
   );
 }

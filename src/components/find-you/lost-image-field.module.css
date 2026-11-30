@@ -1,0 +1,59 @@
+.field {
+  display: grid;
+  gap: .8rem;
+  padding: .9rem;
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+}
+
+.field h2 {
+  display: flex;
+  align-items: baseline;
+  gap: .6rem;
+  font-size: 1rem;
+  font-weight: 750;
+}
+
+.field h2 span, .generator, .preview figcaption {
+  color: var(--ink-muted);
+  font-size: .85rem;
+}
+
+.generator {
+  display: grid;
+  gap: .45rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--line);
+}
+
+.generator > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+}
+
+.generator select {
+  min-height: 2.5rem;
+}
+
+.preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem;
+}
+
+.preview img {
+  width: min(10rem, 100%);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: .65rem;
+  object-fit: cover;
+}
+
+.preview figcaption {
+  display: grid;
+  justify-items: start;
+  gap: .25rem;
+}

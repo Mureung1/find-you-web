@@ -10,29 +10,29 @@ export type PhotoAnalysis = {
   description: string;
 };
 
-export function PhotoDescriptionField({ showCaptureDate, pending, onPendingChange, onAnalysis, onUseDescription }: {
+export function PhotoDescriptionField({
+  showCaptureDate, pending, onPendingChange, onAnalysis, onUseDescription, onPhotoSelected, analysisEnabled = true,
+}: {
   showCaptureDate: boolean;
   pending: boolean;
   onPendingChange: (pending: boolean) => void;
   onAnalysis: (result: PhotoAnalysis | null) => void;
   onUseDescription?: (description: string) => void;
+  onPhotoSelected?: (file: File | undefined) => void;
+  analysisEnabled?: boolean;
 }) {
   const [photo, setPhoto] = useState<File>();
   const [result, setResult] = useState<PhotoAnalysis>();
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
+  const input = useRef<HTMLInputElement>(null);
   useEffect(() => () => request.current?.abort(), []);
 
   async function describe(selected: File | undefined) {
     if (request.current) return;
     setError("");
     setResult(undefined);
-    if (!selected) {
-      onAnalysis(null);
-      return;
-    }
-    if (selected.size === 0 || selected.size > 8 * 1024 * 1024) {
-      setError("8MB 이하의 사진을 선택해 주세요.");
+    if (!selected || !analysisEnabled) {
       onAnalysis(null);
       return;
     }
@@ -64,22 +64,44 @@ export function PhotoDescriptionField({ showCaptureDate, pending, onPendingChang
     }
   }
 
+  function select(selected: File | undefined) {
+    const valid = selected && selected.size > 0 && selected.size <= 8 * 1024 * 1024
+      && ["image/jpeg", "image/png", "image/webp"].includes(selected.type);
+    if (selected && !valid) {
+      if (input.current) input.current.value = "";
+      setPhoto(undefined);
+      setResult(undefined);
+      onPhotoSelected?.(undefined);
+      onAnalysis(null);
+      setError("8MB 이하의 JPEG·PNG·WebP 사진을 선택해 주세요.");
+      return;
+    }
+    setPhoto(selected);
+    onPhotoSelected?.(selected);
+    void describe(selected);
+  }
+
   return (
     <div className="photo-description-field">
-      <label className="form-field" htmlFor="description-photo">자동 입력에 사용할 사진 (선택)</label>
-      <p id="description-photo-help">사진을 선택하면 물건 종류와 이름을 분석해요. JPEG·PNG·WebP, 8MB 이하.</p>
-      <input id="description-photo" type="file" accept="image/jpeg,image/png,image/webp"
+      <label className="form-field" htmlFor="description-photo">
+        {onPhotoSelected ? "물건 사진 올리기" : "자동 입력에 사용할 사진 (선택)"}
+      </label>
+      <p id="description-photo-help">
+        {analysisEnabled && "사진을 선택하면 물건 종류와 이름을 분석해요. "}JPEG·PNG·WebP, 8MB 이하.
+      </p>
+      <input ref={input} id="description-photo" type="file" accept="image/jpeg,image/png,image/webp"
         aria-describedby="description-photo-help" disabled={pending}
-        onChange={(event) => {
-          const selected = event.currentTarget.files?.[0];
-          setPhoto(selected);
-          void describe(selected);
-        }} />
+        onChange={(event) => select(event.currentTarget.files?.[0])} />
       {pending && <p role="status">사진을 분석하고 있어요…</p>}
       {error && <p className="input-error" role="alert">{error}</p>}
-      {error && photo && photo.size > 0 && photo.size <= 8 * 1024 * 1024 && (
+      {photo && (error || onPhotoSelected) && (
         <div className="photo-description-actions">
-          <button type="button" className="secondary-button" onClick={() => void describe(photo)}>다시 분석</button>
+          {error && <button type="button" className="secondary-button" disabled={pending}
+            onClick={() => void describe(photo)}>다시 분석</button>}
+          {onPhotoSelected && <button type="button" className="text-button" disabled={pending} onClick={() => {
+            if (input.current) input.current.value = "";
+            select(undefined);
+          }}>사진 빼기</button>}
         </div>
       )}
       {result && (

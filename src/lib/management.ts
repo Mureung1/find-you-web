@@ -1,4 +1,4 @@
-import type { Category } from "./find-you";
+import type { Category, LostImageKind } from "./find-you";
 
 export type ClaimQuery = { location_id: string; category: string; features: string };
 
@@ -15,6 +15,7 @@ export type OwnedItem = {
   status: "searching" | "held" | "returned";
   consent_to_publish: boolean;
   photo_positions: number[];
+  image_kind: LostImageKind | null;
   locked: boolean;
 };
 

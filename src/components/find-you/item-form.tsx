@@ -6,9 +6,10 @@ import { type FormEvent, useCallback, useState } from "react";
 import { useLocations } from "@/hooks/use-locations";
 import { useNeighborhoodPosition } from "@/hooks/use-neighborhood-position";
 import { useSession } from "@/hooks/use-session";
-import { ApiError, postApi } from "@/lib/find-you";
+import { ApiError, postApi, requestApi } from "@/lib/find-you";
 import type { ClaimQuery } from "@/lib/management";
 import { ClaimForm } from "./claim-form";
+import { type LostImage, LostImageField } from "./lost-image-field";
 import { NeighborhoodPicker } from "./neighborhood-picker";
 import { type PhotoAnalysis, PhotoDescriptionField } from "./photo-description-field";
 import { CategorySelect } from "./select-fields";
@@ -20,7 +21,7 @@ const modes = {
   match: { title: "특징으로 찾기", icon: LocateFixed, intro: "분실한 동네와 물건 종류, 기억나는 특징으로 후보가 있는지 확인할 수 있어요.", action: "후보 확인", endpoint: "candidates/check" },
 };
 
-type Outcome = { message: string; candidate?: boolean; query?: ClaimQuery; itemId?: string };
+type Outcome = { message: string; candidate?: boolean; query?: ClaimQuery; itemId?: string; published?: boolean };
 type ItemField = { value: string; fromPhoto?: boolean };
 type AutoFields = { category: ItemField; title: ItemField; eventDate: ItemField };
 
@@ -41,6 +42,8 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
     category: { value: "" }, title: { value: "" }, eventDate: { value: "" },
   });
   const [photoPending, setPhotoPending] = useState(false);
+  const [lostImage, setLostImage] = useState<LostImage>();
+  const [publishConsent, setPublishConsent] = useState(false);
   const [featuresInput, setFeaturesInput] = useState("");
   const isMatch = mode === "match";
   const isLost = mode === "lost";
@@ -57,6 +60,9 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
 
   function editField(name: keyof AutoFields, value: string) {
     setAutoFields((current) => ({ ...current, [name]: { value } }));
+    if (name !== "eventDate") {
+      setLostImage((current) => current?.kind === "illustration" ? undefined : current);
+    }
   }
 
   function applyPhotoAnalysis(result: PhotoAnalysis | null) {
@@ -112,17 +118,29 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
         });
       } else {
         const details = { ...scope, title, event_date: eventDate };
-        const { item_id } = await postApi<{ item_id: string }>(settings.endpoint, isLost
+        const result = isLost && lostImage ? await requestApi<{ item_id: string }>("lost-items/with-image", {
+          method: "POST",
+          headers: {
+            "Content-Type": lostImage.file.type,
+            "X-Lost-Item": encodeURIComponent(JSON.stringify({ ...details, consent_to_publish: consent })),
+            "X-Image-Kind": lostImage.kind,
+          },
+          body: lostImage.file,
+        }) : await postApi<{ item_id: string }>(settings.endpoint, isLost
           ? { ...details, consent_to_publish: consent }
           : { ...details, features });
-        setOutcome({ itemId: item_id, message: isLost && consent ? "분실글을 공개 목록에 등록했어요." : "비공개로 등록했어요." });
+        const published = isLost && consent;
+        setOutcome({
+          itemId: result.item_id, published,
+          message: published ? "‘분실했어요’ 게시판에 글을 올렸어요." : "비공개로 등록했어요.",
+        });
       }
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
         setExpiredSession(true);
         return;
       }
-      setError(failure instanceof ApiError && failure.status === 422
+      setError(failure instanceof ApiError && [413, 415, 422].includes(failure.status)
         ? failure.message
         : isMatch ? "후보 확인에 실패했습니다. 다시 시도해 주세요." : "등록에 실패했습니다. 다시 시도해 주세요.");
     } finally {
@@ -157,15 +175,17 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
             {session?.user && outcome.itemId && <Link className="primary-button" href={`/my-items#${outcome.itemId}`}>
               {isLost ? "내 글 보기" : "내 글에서 사진 추가"}
             </Link>}
-            <Link href="/" className="secondary-button">분실글 탐색</Link>
+            <Link href={isLost ? (outcome.published ? `/lost#${outcome.itemId}` : "/lost") : "/found"} className="secondary-button">
+              {outcome.published ? "게시한 글 보기" : isLost ? "분실했어요 게시판" : "습득했어요 게시판"}
+            </Link>
           </div>
         </section>
       ) : (
         <form className="form-panel" onSubmit={submit} onChange={() => { setError(""); setOutcome(undefined); }} aria-busy={busy}>
           <fieldset className="form-fields" disabled={busy}>
-            {!isMatch && session?.photo_description_available && (
-              <PhotoDescriptionField showCaptureDate={isLost} pending={photoPending} onPendingChange={setPhotoPending}
-                onAnalysis={applyPhotoAnalysis} onUseDescription={isLost ? undefined : addPhotoDescription} />
+            {mode === "found" && session?.photo_description_available && (
+              <PhotoDescriptionField showCaptureDate={false} pending={photoPending} onPendingChange={setPhotoPending}
+                onAnalysis={applyPhotoAnalysis} onUseDescription={addPhotoDescription} />
             )}
             <div className="field-grid">
               <div className="form-field">
@@ -208,10 +228,14 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
               <textarea name="features" placeholder="예: 손잡이에 별 스티커" rows={4} required minLength={2} maxLength={500}
                 value={featuresInput} onChange={(event) => setFeaturesInput(event.currentTarget.value)} />
             </label>}
+            {isLost && <LostImageField title={autoFields.title.value} category={autoFields.category.value}
+              image={lostImage} onImageChange={setLostImage} analysisEnabled={Boolean(session?.photo_description_available)}
+              pending={photoPending} onPendingChange={setPhotoPending} onAnalysis={applyPhotoAnalysis} />}
             {isLost && <label className="consent-box">
-              <input type="checkbox" name="consent_to_publish" />
-              <span><strong>공개 분실글 목록에 표시하는 데 동의해요.</strong>
-                <span>동의하면 물건 이름, 종류, 동네, 날짜, 상태가 공개됩니다.</span></span>
+              <input type="checkbox" name="consent_to_publish" checked={publishConsent}
+                onChange={(event) => setPublishConsent(event.target.checked)} />
+              <span><strong>‘분실했어요’ 게시판에 공개하는 데 동의해요.</strong>
+                <span>동의하면 이름, 종류, 동네, 날짜, 상태와 첨부 이미지가 공개됩니다. 얼굴이나 신분증 번호가 보이는 사진은 가린 뒤 올려 주세요.</span></span>
             </label>}
           </fieldset>
           {error && <p role="alert" className="input-error">{error}</p>}
@@ -219,9 +243,12 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
             <strong>후보 확인 결과</strong><p>{outcome.message}</p>
           </div>}
           <div className="form-actions">
-            <Link className="secondary-button" href="/">분실글 탐색</Link>
+            <Link className="secondary-button" href={isMatch ? "/" : isLost ? "/lost" : "/found"}>
+              {isMatch ? "분실글 탐색" : "게시판 보기"}
+            </Link>
             <button className="primary-button" type="submit" disabled={busy || photoPending || loading || locationsError || !locations.length}>
-              {busy ? (isMatch ? "확인 중…" : "등록 중…") : settings.action}
+              {busy ? (isMatch ? "확인 중…" : "등록 중…")
+                : isLost ? (publishConsent ? "게시하기" : "비공개로 저장") : settings.action}
             </button>
           </div>
         </form>

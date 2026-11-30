@@ -30,6 +30,10 @@ Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, ma
 Features = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
 
 
+def today_in_korea() -> date:
+    return datetime.now(timezone(timedelta(hours=9))).date()
+
+
 class Location(BaseModel):
     location_id: str
     region: str
@@ -55,6 +59,16 @@ class CandidateResult(BaseModel):
     has_candidate: bool
 
 
+class PhotoDescription(BaseModel):
+    title: Title | None
+    description: Features
+    category: Category | None
+
+
+class PhotoAnalysis(PhotoDescription):
+    captured_on: date | None
+
+
 class Registration(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -66,8 +80,7 @@ class Registration(BaseModel):
     @field_validator("event_date")
     @classmethod
     def validate_event_date(cls, event_date: date) -> date:
-        today = datetime.now(timezone(timedelta(hours=9))).date()
-        if event_date > today:
+        if event_date > today_in_korea():
             raise ValueError("날짜는 오늘 또는 이전이어야 합니다.")
         return event_date
 

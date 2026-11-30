@@ -1,4 +1,5 @@
 import os
+from asyncio import Semaphore
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -15,11 +16,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import auth, claims, management, matching
 from .db import initialize, public_lost_items
 from .dependencies import DB, require_location
+from .images import read_uploaded_photo
 from .models import (
     CandidateQuery, CandidateResult, Category, Coordinates, FoundRegistration, Location,
-    LostRegistration, PublicLostItem, RegistrationResult,
+    LostRegistration, PhotoAnalysis, PublicLostItem, RegistrationResult,
 )
 from .neighborhoods import neighborhood_at
+from .photo_description import PhotoDescriber
 from .semantic import TextEncoder
 
 
@@ -38,6 +41,9 @@ async def lifespan(app: FastAPI):
     initialize(app.state.db_path, with_demo=not live)
     text_model_path = os.environ.get("FIND_YOU_TEXT_MODEL_PATH", "").strip()
     app.state.text_encoder = TextEncoder(Path(text_model_path)) if text_model_path else None
+    photo_model_path = os.environ.get("FIND_YOU_PHOTO_MODEL_PATH", "").strip()
+    app.state.photo_describer = PhotoDescriber(Path(photo_model_path)) if photo_model_path else None
+    app.state.photo_description_slot = Semaphore(1)
     yield
 
 
@@ -71,11 +77,15 @@ def health(db: DB) -> dict[str, str]:
 @app.get("/api/auth/session")
 def auth_session(request: Request, db: DB) -> dict:
     login = request.app.state.google_login
-    if login is None:
-        return {"google_client_id": None, "origin": None, "user": None, "demo_mode": request.app.state.demo_mode}
-    user = auth.current_user(db, request.cookies.get(auth.SESSION_COOKIE))
+    user = auth.current_user(db, request.cookies.get(auth.SESSION_COOKIE)) if login else None
     account = {**dict(user), "is_admin": auth.is_admin(request, user["user_id"])} if user else None
-    return {"google_client_id": login.client_id, "origin": login.origin, "user": account, "demo_mode": request.app.state.demo_mode}
+    return {
+        "google_client_id": login.client_id if login else None,
+        "origin": login.origin if login else None,
+        "user": account,
+        "demo_mode": request.app.state.demo_mode,
+        "photo_description_available": request.app.state.photo_describer is not None,
+    }
 
 
 @app.post("/api/auth/google")
@@ -176,6 +186,21 @@ def register_found_item(item: FoundRegistration, request: Request, db: DB) -> Re
             (item_id, item.location_id, item.category, item.title, item.event_date.isoformat(), item.features, owner_id),
         )
     return RegistrationResult(item_id=item_id)
+
+
+@app.post("/api/photo-description")
+async def describe_photo(request: Request, db: DB) -> PhotoAnalysis:
+    auth.registration_owner(request, db)
+    describer = request.app.state.photo_describer
+    if describer is None:
+        raise HTTPException(status_code=503, detail="지금은 사진 설명을 만들 수 없어요. 직접 입력해 주세요.")
+    slot = request.app.state.photo_description_slot
+    if slot.locked():
+        raise HTTPException(status_code=429, detail="다른 사진을 분석하고 있어요. 잠시 뒤 다시 시도해 주세요.")
+    async with slot:
+        photo = await read_uploaded_photo(request, read_capture_date=True)
+        description = await run_in_threadpool(describer.describe, photo.content)
+        return PhotoAnalysis(**description.model_dump(), captured_on=photo.captured_on)
 
 
 @app.post("/api/candidates/check")

@@ -46,6 +46,19 @@ $env:FIND_YOU_GOOGLE_CLIENT_ID = '발급받은 웹용 Client ID'
 
 [로컬 로그인 페이지](http://localhost:3000/login)에서 확인합니다. 배포할 때는 `FIND_YOU_AUTH_ORIGIN`에 Google Cloud에 등록한 HTTPS 사이트 원본을 지정하고 해당 사이트의 `/api/auth/google` 리디렉션 URI를 등록합니다. Client ID를 설정하면 분실물과 습득물 등록에는 로그인이 필요하며, 서버는 작성자 ID를 내부에 저장합니다. Client ID를 생략하면 기존 가상 데이터 데모 방식으로 실행됩니다.
 
+## 등록 사진으로 설명 만들기
+
+분실물·습득물 등록에서 사진 한 장을 고르면 물건 종류와 이름이 자동 입력되고 눈에 보이는 특징의 한국어 설명이 표시됩니다. 분실물은 사진의 EXIF에 원본 촬영일이 있으면 분실일에 넣습니다. 실제 분실일이 다르거나 촬영일이 없으면 직접 입력합니다. 습득물은 설명을 비공개 식별 특징에도 추가할 수 있습니다. 분석용 사진은 서버 메모리에서 처리합니다.
+
+[팀원과 동일한 OpenCLIP 모델의 고정 버전](https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K/tree/1a25a446712ba5ee05982a381eed697ef9b435cf)에서 `open_clip_config.json`과 `open_clip_model.safetensors`를 `temp/team-photo-model`에 내려받습니다. CPU 환경에서는 아래와 같이 의존성을 설치하고 FastAPI를 시작합니다.
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+& .\.venv\Scripts\python.exe -m pip install 'open-clip-torch==3.3.0'
+$env:FIND_YOU_PHOTO_MODEL_PATH = (Resolve-Path 'temp/team-photo-model').Path
+& .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
 ## 가상 데이터로 확인
 
 동네 입력란에서는 `마포구 성산동`, `제주시 애월읍`처럼 시·군·구와 읍·면·동을 함께 검색하고 결과를 선택합니다. 모바일 분실물 등록에서 위치 권한을 허용하면, 포함된 경계에서 동네를 찾아 자동 선택합니다. **현재 위치로 동네 설정** 버튼으로 다시 시도할 수 있습니다. 휴대폰 Wi-Fi의 HTTP 데모에서는 직접 검색할 수 있으며, 모바일 GPS를 사용하려면 HTTPS 사이트가 필요합니다.

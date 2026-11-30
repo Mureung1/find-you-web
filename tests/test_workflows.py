@@ -12,10 +12,11 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import uvicorn
-from PIL import Image
+from PIL import ExifTags, Image
 
 from backend import auth
 from backend.db import connect, initialize
+from backend.models import Category, PhotoDescription
 from backend.team_data import evaluate_dataset, import_dataset
 from backend.team_evaluation import evaluate as evaluate_team_export
 
@@ -25,12 +26,15 @@ FEATURES = "손잡이에 별 스티커"
 QUERY = {"location_id": "mapo-seongsan", "category": "accessory", "features": "스티커 별 손잡이에"}
 
 
-def test_photo() -> bytes:
+def test_photo(*, captured: str | None = None, format: str = "JPEG") -> bytes:
     image = Image.new("RGB", (8, 8), "green")
     exif = image.getexif()
-    exif[272] = "Private camera information"
+    exif[ExifTags.Base.Model] = "Private camera information"
+    exif[ExifTags.Base.DateTime] = "2025:12:13 18:02:34"
+    if captured is not None:
+        exif[ExifTags.IFD.Exif] = {ExifTags.Base.DateTimeOriginal: captured}
     buffer = BytesIO()
-    image.save(buffer, format="JPEG", exif=exif)
+    image.save(buffer, format=format, exif=exif)
     return buffer.getvalue()
 
 
@@ -53,6 +57,7 @@ class LiveAPI(unittest.TestCase):
             "FIND_YOU_ADMIN_USER_IDS": reviewer,
             "FIND_YOU_LIVE": "0",
             "FIND_YOU_TEXT_MODEL_PATH": "",
+            "FIND_YOU_PHOTO_MODEL_PATH": "",
         }))
         listener = cls.enterClassContext(socket.socket())
         listener.bind(("127.0.0.1", 0))
@@ -88,6 +93,42 @@ class LiveAPI(unittest.TestCase):
                 self.assertIn("no-store", response.headers.get("Cache-Control", ""))
                 return json.loads(content)
             return content, response.headers
+
+    def test_photo_description_uses_registration_access_and_does_not_save_photo(self):
+        path = "/api/photo-description"
+        photo = {"method": "POST", "body": test_photo(), "media": "image/jpeg"}
+        with closing(connect(self.db_path)) as db:
+            stored_photos = db.execute("SELECT COUNT(*) FROM item_photos").fetchone()[0]
+        self.assertFalse(self.request("/api/auth/session")["photo_description_available"])
+        self.request(path, code=401, **photo)
+        self.request(path, actor="finder", code=503, **photo)
+
+        def describe(data):
+            with Image.open(BytesIO(data)) as image:
+                self.assertFalse(image.getexif())
+            return PhotoDescription(title="초록색 가방", category=Category.BAG, description="초록색 가방으로 보입니다.")
+
+        with patch("backend.main.app.state.photo_describer") as describer:
+            describer.describe.side_effect = describe
+            self.assertTrue(self.request("/api/auth/session")["photo_description_available"])
+            self.request(path, actor="finder", origin="https://other.example", code=403, **photo)
+            self.request(path, actor="finder", method="POST", body=b"invalid", media="image/gif", code=415)
+            self.request(path, actor="finder", method="POST", body=b"invalid", media="image/jpeg", code=422)
+            for image_format in ("JPEG", "PNG", "WEBP"):
+                with self.subTest(image_format=image_format):
+                    result = self.request(path, actor="finder", method="POST",
+                                          body=test_photo(captured="2025:12:11 23:50:10", format=image_format),
+                                          media=f"image/{image_format.lower()}")
+                    self.assertEqual(result, {"title": "초록색 가방", "category": "bag", "description": "초록색 가방으로 보입니다.",
+                                              "captured_on": "2025-12-11"})
+            for invalid in (None, "2025:02:30 10:00:00", "2099:12:11 23:50:10"):
+                with self.subTest(invalid=invalid):
+                    result = self.request(path, actor="finder", method="POST",
+                                          body=test_photo(captured=invalid), media="image/jpeg")
+                    self.assertIsNone(result["captured_on"])
+
+        with closing(connect(self.db_path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM item_photos").fetchone()[0], stored_photos)
 
     def test_private_photos_claim_review_and_return(self):
         item = {**QUERY, "title": "테스트 우산", "event_date": "2026-01-01", "features": FEATURES}

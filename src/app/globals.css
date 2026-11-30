@@ -411,6 +411,28 @@ a:focus-visible, button:focus-visible, select:focus-visible, .form-field :is(inp
   resize: vertical;
 }
 
+.photo-description-field {
+  display: grid;
+  gap: .55rem;
+  border: 1px solid var(--line);
+  border-radius: .7rem;
+  padding: .8rem;
+}
+
+.photo-description-field input {
+  min-width: 0;
+}
+
+.photo-description-field p {
+  font-size: .9rem;
+}
+
+.photo-description-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
 .consent-box {
   display: flex;
   gap: .66rem;

@@ -2,12 +2,11 @@ import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, HTTPException, Request, Response
-from fastapi.concurrency import run_in_threadpool
 
 from . import auth
 from .claims import ensure_item_editable, remove_pending_candidate
 from .dependencies import DB, require_location, write_transaction
-from .images import MAX_PHOTO_BYTES, MAX_PHOTOS, PHOTO_TYPES, sanitize_photo
+from .images import MAX_PHOTOS, PHOTO_TYPES, read_uploaded_photo
 from .models import FoundRegistration, LostRegistration
 
 
@@ -146,18 +145,7 @@ async def upload_photo(item_id: str, request: Request, db: DB) -> dict[str, int]
     if item["kind"] != "found":
         raise HTTPException(status_code=422, detail="습득물 게시글에 사진을 추가할 수 있어요.")
     ensure_item_editable(db, item_id)
-    content_type = request.headers.get("content-type", "").partition(";")[0].lower()
-    if content_type not in PHOTO_TYPES.values():
-        raise HTTPException(status_code=415, detail="JPEG, PNG 또는 WebP 사진을 선택해 주세요.")
-    raw = bytearray()
-    async for chunk in request.stream():
-        if len(raw) + len(chunk) > MAX_PHOTO_BYTES:
-            raise HTTPException(status_code=413, detail="사진은 장당 8MB 이하로 올려 주세요.")
-        raw.extend(chunk)
-    try:
-        photo = await run_in_threadpool(sanitize_photo, bytes(raw), content_type)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+    photo = await read_uploaded_photo(request)
 
     with write_transaction(db):
         require_item(db, item_id, owner_id)
@@ -170,7 +158,7 @@ async def upload_photo(item_id: str, request: Request, db: DB) -> dict[str, int]
             raise HTTPException(status_code=409, detail="한 게시글에 사진을 4장까지 올릴 수 있어요.")
         db.execute(
             "INSERT INTO item_photos (item_id, position, content_type, content) VALUES (?, ?, 'image/jpeg', ?)",
-            (item_id, current["position"], photo),
+            (item_id, current["position"], photo.content),
         )
     return {"position": current["position"]}
 

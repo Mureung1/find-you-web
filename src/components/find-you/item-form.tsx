@@ -10,6 +10,7 @@ import { ApiError, postApi } from "@/lib/find-you";
 import type { ClaimQuery } from "@/lib/management";
 import { ClaimForm } from "./claim-form";
 import { NeighborhoodPicker } from "./neighborhood-picker";
+import { type PhotoAnalysis, PhotoDescriptionField } from "./photo-description-field";
 import { CategorySelect } from "./select-fields";
 import neighborhoodStyles from "./neighborhood-picker.module.css";
 
@@ -20,6 +21,14 @@ const modes = {
 };
 
 type Outcome = { message: string; candidate?: boolean; query?: ClaimQuery; itemId?: string };
+type ItemField = { value: string; fromPhoto?: boolean };
+type AutoFields = { category: ItemField; title: ItemField; eventDate: ItemField };
+
+function updateFromPhoto(current: ItemField, atSelection: ItemField, suggestion: string | null): ItemField {
+  if (current !== atSelection) return current;
+  if (suggestion) return { value: suggestion, fromPhoto: true };
+  return current.fromPhoto ? { value: "" } : current;
+}
 
 export function ItemForm({ mode }: { mode: keyof typeof modes }) {
   const { locations, loading, error: locationsError, retry } = useLocations();
@@ -28,6 +37,11 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
   const [outcome, setOutcome] = useState<Outcome>();
   const [expiredSession, setExpiredSession] = useState(false);
   const [locationId, setLocationId] = useState("");
+  const [autoFields, setAutoFields] = useState<AutoFields>({
+    category: { value: "" }, title: { value: "" }, eventDate: { value: "" },
+  });
+  const [photoPending, setPhotoPending] = useState(false);
+  const [featuresInput, setFeaturesInput] = useState("");
   const isMatch = mode === "match";
   const isLost = mode === "lost";
   const session = useSession();
@@ -41,9 +55,34 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
   const settings = modes[mode];
   const Icon = settings.icon;
 
+  function editField(name: keyof AutoFields, value: string) {
+    setAutoFields((current) => ({ ...current, [name]: { value } }));
+  }
+
+  function applyPhotoAnalysis(result: PhotoAnalysis | null) {
+    setAutoFields((current) => ({
+      category: updateFromPhoto(current.category, autoFields.category, result?.category ?? null),
+      title: updateFromPhoto(current.title, autoFields.title, result?.title ?? null),
+      eventDate: isLost
+        ? updateFromPhoto(current.eventDate, autoFields.eventDate, result?.captured_on ?? null)
+        : current.eventDate,
+    }));
+  }
+
+  function addPhotoDescription(description: string) {
+    if (featuresInput.includes(description)) return;
+    const combined = [featuresInput.trim(), description].filter(Boolean).join("\n");
+    if (combined.length > 500) {
+      setError("식별 특징을 500자 이내로 줄인 뒤 설명을 추가해 주세요.");
+      return;
+    }
+    setFeaturesInput(combined);
+    setError("");
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || photoPending) return;
 
     const form = event.currentTarget;
     const fields = new FormData(form);
@@ -124,6 +163,10 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
       ) : (
         <form className="form-panel" onSubmit={submit} onChange={() => { setError(""); setOutcome(undefined); }} aria-busy={busy}>
           <fieldset className="form-fields" disabled={busy}>
+            {!isMatch && session?.photo_description_available && (
+              <PhotoDescriptionField showCaptureDate={isLost} pending={photoPending} onPendingChange={setPhotoPending}
+                onAnalysis={applyPhotoAnalysis} onUseDescription={isLost ? undefined : addPhotoDescription} />
+            )}
             <div className="field-grid">
               <div className="form-field">
                 <label htmlFor="item-neighborhood">동네</label>
@@ -143,7 +186,8 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
                   placeholder={loading ? "동네 불러오는 중" : "예: 마포구 성산동"} />
               </div>
               <label className="form-field">물건 종류
-                <CategorySelect name="category" placeholder="물건 종류 선택" required />
+                <CategorySelect name="category" placeholder="물건 종류 선택" required value={autoFields.category.value}
+                  onChange={(event) => editField("category", event.currentTarget.value)} />
               </label>
             </div>
             {locationsError && <p className="input-error" role="alert">
@@ -152,14 +196,17 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
             {!loading && !locationsError && !locations.length && <p role="status">선택할 수 있는 동네가 없습니다.</p>}
             {!isMatch && <div className="field-grid name-date-grid">
               <label className="form-field">물건 이름
-                <input name="title" placeholder="예: 흰색 무선 이어폰" required minLength={2} maxLength={80} />
+                <input name="title" placeholder="예: 흰색 무선 이어폰" required minLength={2} maxLength={80}
+                  value={autoFields.title.value} onChange={(event) => editField("title", event.currentTarget.value)} />
               </label>
               <label className="form-field">{isLost ? "분실일" : "습득일"}
-                <input name="event_date" type="date" required />
+                <input name="event_date" type="date" required value={autoFields.eventDate.value}
+                  onChange={(event) => editField("eventDate", event.currentTarget.value)} />
               </label>
             </div>}
             {!isLost && <label className="form-field">{isMatch ? "기억나는 특징" : "비공개 식별 특징"}
-              <textarea name="features" placeholder="예: 손잡이에 별 스티커" rows={4} required minLength={2} maxLength={500} />
+              <textarea name="features" placeholder="예: 손잡이에 별 스티커" rows={4} required minLength={2} maxLength={500}
+                value={featuresInput} onChange={(event) => setFeaturesInput(event.currentTarget.value)} />
             </label>}
             {isLost && <label className="consent-box">
               <input type="checkbox" name="consent_to_publish" />
@@ -173,7 +220,7 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
           </div>}
           <div className="form-actions">
             <Link className="secondary-button" href="/">분실글 탐색</Link>
-            <button className="primary-button" type="submit" disabled={busy || loading || locationsError || !locations.length}>
+            <button className="primary-button" type="submit" disabled={busy || photoPending || loading || locationsError || !locations.length}>
               {busy ? (isMatch ? "확인 중…" : "등록 중…") : settings.action}
             </button>
           </div>

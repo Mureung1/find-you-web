@@ -28,10 +28,10 @@ function EditForm({ item, busy, onSave, onCancel }: {
     const data = new FormData(event.currentTarget);
     const common = {
       kind: item.kind, location_id: locationId, title: data.get("title"),
-      category: data.get("category"), event_date: data.get("event_date"),
+      category: data.get("category"), event_date: data.get("event_date"), consent_to_publish: data.has("consent"),
     };
     onSave(item.kind === "lost"
-      ? { ...common, consent_to_publish: data.has("consent"), status: data.get("status") }
+      ? { ...common, status: data.get("status"), description: data.get("description") }
       : { ...common, features: data.get("features") });
   }
 
@@ -62,14 +62,21 @@ function EditForm({ item, busy, onSave, onCancel }: {
             <label className="form-field">상태
               <CategoryStatus defaultValue={item.status === "returned" ? "returned" : "searching"} />
             </label>
-            <label className="consent-box"><input name="consent" type="checkbox" defaultChecked={item.consent_to_publish} />
-              공개 분실글 목록에 표시하는 데 동의해요.</label>
+            <label className="form-field">물건 설명과 특징 (선택)
+              <textarea name="description" defaultValue={item.description} maxLength={1000} rows={4} />
+            </label>
           </>
         ) : (
           <label className="form-field">비공개 식별 특징
             <textarea name="features" defaultValue={item.features ?? ""} minLength={2} maxLength={500} required rows={3} />
           </label>
         )}
+        <label className="consent-box"><input name="consent" type="checkbox" defaultChecked={item.consent_to_publish} />
+          {item.kind === "lost"
+            ? "공개 분실글 목록에 표시하는 데 동의해요."
+            : <span><strong>‘습득했어요’ 게시판에 공개하는 데 동의해요.</strong>
+              <span>물건 이름, 종류, 동네, 날짜, 상태가 공개됩니다. 사진과 식별 특징은 비공개로 보관돼요.</span></span>}
+        </label>
       </fieldset>
       <div className={styles.actions}>
         <button type="submit" className="primary-button" disabled={busy || loading || error || !locationId}>수정 저장</button>
@@ -152,6 +159,9 @@ function ItemCard({ item, reload }: { item: OwnedItem; reload: () => void }) {
         </>
       ) : (
         <>
+          {item.kind === "lost" && item.description && (
+            <div className={styles.details}><p className="whitespace-pre-wrap wrap-anywhere">{item.description}</p></div>
+          )}
           {item.kind === "lost" && item.image_kind && (
             <div className={styles.lostPhoto}>
               <Image src={`/api/${path}/lost-image`}

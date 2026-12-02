@@ -11,6 +11,7 @@ export const categories = {
 };
 
 export type Category = keyof typeof categories;
+export const foundPageSize = 48;
 
 export interface Location {
   location_id: string;
@@ -33,15 +34,60 @@ export interface LostItem {
   } | null;
 }
 
-export interface OwnedFoundItem extends Pick<LostItem, "item_id" | "title" | "category" | "location" | "event_date"> {
+export interface LostDetail extends LostItem {
+  description: string;
+  chat_available: boolean;
+  is_author?: true;
+}
+
+export interface FoundItem extends Pick<LostItem, "item_id" | "title" | "category" | "location" | "event_date"> {
   kind: "found";
-  status: "held" | "returned";
+  status: "held" | "returned" | "reference";
+  chat_available: boolean;
+  has_thumbnail?: true;
+  is_author?: true;
+}
+
+export const foundStatusLabels: Record<FoundItem["status"], string> = {
+  held: "보관 중",
+  returned: "반환 완료",
+  reference: "공공데이터",
+};
+
+export function foundThumbnailUrl(itemId: string): string {
+  return `/api/found-items/${encodeURIComponent(itemId)}/thumbnail`;
 }
 
 export type LostImageKind = "uploaded" | "illustration";
 
 export function publicLostImageUrl(itemId: string): string {
   return `/api/lost-items/${encodeURIComponent(itemId)}/image`;
+}
+
+const examplePhotos: Partial<Record<string, string>> = {
+  "demo-lost-01": "white-earbuds",
+  "demo-lost-02": "brown-wallet",
+  "demo-lost-03": "black-folding-umbrella",
+  "demo-lost-04": "green-transit-card",
+  "demo-lost-05": "purple-backpack",
+  "demo-lost-06": "gray-scarf",
+};
+
+export function lostItemPhoto(item: LostItem) {
+  if (item.image_kind) return {
+    src: publicLostImageUrl(item.item_id), unoptimized: true,
+    label: item.image_kind === "illustration" ? "참고 이미지" : "사진",
+  };
+  const example = item.example_source ? examplePhotos[item.item_id] : undefined;
+  return example ? { src: `/images/lost-items/${example}.webp`, unoptimized: false, label: "참고 사진" } : undefined;
+}
+
+export function lostItemPath(itemId: string): string {
+  return `/lost/${encodeURIComponent(itemId)}`;
+}
+
+export function foundItemPath(itemId: string): string {
+  return `/found/${encodeURIComponent(itemId)}`;
 }
 
 export class ApiError extends Error {

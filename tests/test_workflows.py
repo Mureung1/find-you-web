@@ -1,6 +1,7 @@
 import json
 import socket
 import unittest
+from base64 import b64encode
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 import uvicorn
 from PIL import ExifTags, Image
@@ -369,9 +371,49 @@ class LiveAPI(unittest.TestCase):
         match, = self.request(endpoint + query, actor="finder")
         self.assertEqual(match["item_id"], item_id)
         self.assertEqual(match["kind"], "found")
-        self.assertEqual(set(match), {"kind", "item_id", "title", "category", "location", "event_date", "status"})
+        self.assertEqual(set(match), {"kind", "item_id", "title", "category", "location", "event_date", "status", "chat_available"})
+        self.assertFalse(match["chat_available"])
         self.assertEqual(self.request(endpoint + "?q=" + quote("BLACK 휴대전화"), actor="finder"), [match])
         self.assertEqual(self.request(endpoint + "?q=" + quote(draft["features"]), actor="finder"), [])
+
+    def test_public_found_board_shows_different_authors_and_only_public_summaries(self):
+        draft = {
+            "location_id": "mapo-sangam", "category": "accessory", "title": "초록 물병 공개 검증",
+            "event_date": "2026-01-01", "features": "공개하면 안 되는 각인",
+        }
+        endpoint = "/api/found-items"
+
+        def register(actor, **overrides):
+            row = self.request(endpoint, actor=actor, method="POST", body={**draft, **overrides}, code=201)
+            path = f"/api/my/items/{row['item_id']}"
+            self.addCleanup(self.request, path, actor=actor, method="DELETE")
+            return row["item_id"], path
+
+        first, first_path = register("finder", consent_to_publish=True)
+        second, _ = register("other", consent_to_publish=True, title="파란 물병 공개 검증")
+        private, private_path = register("finder", title="비공개 물병 검증")
+        self.request(first_path + "/photos", actor="finder", method="POST", body=test_photo(), media="image/jpeg", code=201)
+
+        query = endpoint + "?q=" + quote("텀블러") + "&location_id=mapo-sangam"
+        rows = self.request(query)
+        self.assertEqual(self.request(query, actor="claimant"), rows)
+        self.assertEqual({row["item_id"] for row in rows}, {first, second})
+        for row in rows:
+            self.assertEqual(set(row), {"kind", "item_id", "title", "category", "location", "event_date", "status", "chat_available"})
+            self.assertTrue(row["chat_available"])
+        self.request(first_path + "/photos/0", code=401)
+        self.request(first_path + "/photos/0", actor="claimant", code=404)
+        self.request(f"/api/lost-items/{first}/image", code=404)
+        self.assertEqual(self.request(endpoint + "?q=" + quote(draft["features"])), [])
+        self.assertTrue(next(row for row in self.request("/api/my/items", actor="finder") if row["item_id"] == first)["consent_to_publish"])
+
+        self.request(first_path, actor="finder", method="PUT", body={**draft, "kind": "found"})
+        self.assertEqual({row["item_id"] for row in self.request(query)}, {first, second})
+        self.request(first_path, actor="finder", method="PUT", body={**draft, "kind": "found", "consent_to_publish": False})
+        self.request(private_path, actor="finder", method="PUT", body={
+            **draft, "kind": "found", "title": "공개로 전환한 물병", "consent_to_publish": True,
+        })
+        self.assertEqual({row["item_id"] for row in self.request(query)}, {second, private})
 
     def test_consent_edit_and_delete(self):
         item = {"location_id": "mapo-seongsan", "category": "bag", "title": "공개 동의 테스트 가방",
@@ -388,6 +430,107 @@ class LiveAPI(unittest.TestCase):
         self.assertNotIn("owner_id", public)
         self.request(path, actor="finder", method="DELETE")
         self.assertNotIn(item_id, {row["item_id"] for row in self.request("/api/lost-items")})
+
+    def test_lost_detail_keeps_description_with_an_image_and_respects_visibility(self):
+        draft = {"location_id": "mapo-seongsan", "category": "bag", "title": "보라색 가방",
+                 "event_date": "2026-01-01", "consent_to_publish": True}
+        note = "가방 안쪽에 작은 별 모양 장식이 있어요.\n지퍼 옆에 파란 끈이 달려 있어요. ⭐"
+        item = self.request("/api/lost-items/with-image", actor="finder", method="POST", code=201,
+                            media="image/jpeg", body=test_photo(), extra_headers={
+                                "X-Lost-Item": quote(json.dumps(draft, ensure_ascii=False), safe=""),
+                                "X-Image-Kind": "uploaded",
+                                "X-Lost-Description": b64encode(note.encode()).decode(),
+                            })
+        item_id = item["item_id"]
+        owner_path = f"/api/my/items/{item_id}"
+        self.addCleanup(self.request, owner_path, actor="finder", method="DELETE")
+        path = f"/api/lost-items/{item_id}"
+        detail = self.request(path)
+        self.assertEqual(detail["description"], note)
+        self.assertTrue(detail["chat_available"])
+        self.assertNotIn("owner_id", detail)
+        self.assertEqual(detail["image_kind"], "uploaded")
+        self.assertEqual(self.request("/api/lost-items/demo-lost-01")["description"], "")
+        self.assertFalse(self.request("/api/lost-items/demo-lost-01")["chat_available"])
+        edit = {**draft, "kind": "lost", "status": "searching"}
+        self.request(owner_path, actor="finder", method="PUT", body=edit)
+        self.assertEqual(self.request(path)["description"], note)
+        self.request(owner_path, actor="finder", method="PUT", body={**edit, "description": "설명 수정"})
+        self.assertEqual(self.request(path)["description"], "설명 수정")
+        self.request(owner_path, actor="finder", method="PUT", body={**edit, "consent_to_publish": False})
+        self.request(path, code=404)
+
+    def test_chats_allow_only_participants_and_preserve_history_on_post_deletion(self):
+        draft = {"location_id": "mapo-seongsan", "category": "bag", "title": "채팅용 분실 가방",
+                 "event_date": "2026-01-01", "consent_to_publish": True, "description": "별 장식"}
+        item_id = self.request("/api/lost-items", actor="finder", method="POST", body=draft, code=201)["item_id"]
+        start = f"/api/lost-items/{item_id}/chat"
+        self.request(start, method="POST", body={}, code=401)
+        self.request(start, actor="finder", method="POST", body={}, code=409)
+        self.request(start, actor="claimant", method="POST", body={}, code=403, origin="http://elsewhere.test")
+        self.assertEqual(self.request("/api/chats", actor="finder"), [])
+        room = self.request(start, actor="claimant", method="POST", body={}, code=201)
+        self.assertEqual(self.request(start, actor="claimant", method="POST", body={}, code=201), room)
+        path = f"/api/chats/{room['chat_id']}"
+        self.request(path, actor="reviewer", code=404)
+        self.request(path, code=401)
+        self.assertEqual(self.request(path, actor="finder")["messages"], [])
+        message = {"body": "가방을 본 것 같아요.\n어디에서 만나면 될까요?", "client_id": str(uuid4())}
+        self.request(path + "/messages", actor="reviewer", method="POST", body=message, code=404)
+        sent = self.request(path + "/messages", actor="claimant", method="POST", body=message, code=201)
+        self.assertEqual(self.request(path + "/messages", actor="claimant", method="POST", body=message, code=201), sent)
+        self.assertTrue(sent["mine"])
+        inbox, = self.request("/api/chats", actor="finder")
+        self.assertEqual(inbox["latest_message"], message["body"])
+        self.assertEqual(inbox["public_item_id"], item_id)
+        self.assertEqual(inbox["public_item_kind"], "lost")
+        first, = self.request(path, actor="finder")["messages"]
+        self.assertFalse(first["mine"])
+        reply = {"body": "메시지 감사합니다!", "client_id": str(uuid4())}
+        second = self.request(path + "/messages", actor="finder", method="POST", body=reply, code=201)
+        received, = self.request(f"{path}?after={sent['message_id']}", actor="claimant")["messages"]
+        self.assertEqual(received["message_id"], second["message_id"])
+        self.assertFalse(received["mine"])
+        self.assertEqual(len(self.request(f"{path}?before={second['message_id']}", actor="finder")["messages"]), 1)
+        self.request(f"/api/my/items/{item_id}", actor="finder", method="PUT", body={**draft, "kind": "lost", "status": "returned"})
+        self.assertTrue(self.request(f"/api/lost-items/{item_id}")["chat_available"])
+        self.request(start, actor="other", method="POST", body={}, code=201)
+        self.request(f"/api/my/items/{item_id}", actor="finder", method="DELETE")
+        past = self.request(path, actor="claimant")
+        self.assertIsNone(past["chat"]["public_item_id"])
+        self.assertFalse(past["chat"]["can_send"])
+        self.assertEqual(len(past["messages"]), 2)
+        self.request(path + "/messages", actor="claimant", method="POST",
+                     body={"body": "새 메시지", "client_id": str(uuid4())}, code=409)
+
+    def test_public_found_post_can_start_a_participant_only_chat(self):
+        draft = {
+            "location_id": "mapo-sangam", "category": "accessory", "title": "채팅용 공개 습득글",
+            "event_date": "2026-01-01", "features": "비공개 각인", "consent_to_publish": True,
+        }
+        item_id = self.request("/api/found-items", actor="other", method="POST", body=draft, code=201)["item_id"]
+        owner_path = f"/api/my/items/{item_id}"
+        self.addCleanup(self.request, owner_path, actor="other", method="DELETE")
+        start = f"/api/found-items/{item_id}/chat"
+        self.request(start, method="POST", body={}, code=401)
+        self.request(start, actor="other", method="POST", body={}, code=409)
+        self.request(f"/api/lost-items/{item_id}/chat", actor="claimant", method="POST", body={}, code=404)
+        self.request("/api/found-items/demo-found-01/chat", actor="claimant", method="POST", body={}, code=404)
+        with closing(connect(self.db_path)) as db, db:
+            db.execute("UPDATE items SET status = 'returned' WHERE item_id = ?", (item_id,))
+        room = self.request(start, actor="claimant", method="POST", body={}, code=201)
+        path = f"/api/chats/{room['chat_id']}"
+        self.request(path, actor="reviewer", code=404)
+        self.request(path + "/messages", actor="claimant", method="POST", code=201,
+                     body={"body": "습득한 물건에 대해 문의드려요.", "client_id": str(uuid4())})
+        thread = self.request(path, actor="other")
+        self.assertEqual(thread["chat"]["public_item_kind"], "found")
+        self.assertEqual(thread["chat"]["public_item_id"], item_id)
+        self.assertEqual(len(thread["messages"]), 1)
+        self.request(owner_path, actor="other", method="PUT",
+                     body={**draft, "kind": "found", "consent_to_publish": False})
+        self.request(start, actor="finder", method="POST", body={}, code=404)
+        self.assertIsNone(self.request(path, actor="claimant")["chat"]["public_item_id"])
 
 
 class TeamData(unittest.TestCase):
@@ -435,8 +578,8 @@ class TeamData(unittest.TestCase):
         initialize(db_path, with_demo=False)
         initialize(db_path, with_demo=False)
         with closing(connect(db_path)) as db:
-            rows = db.execute("SELECT item_id, location_id, owner_id FROM items").fetchall()
-            self.assertEqual([tuple(row) for row in rows], [("old-found", "mapo-yeonnam", None)])
+            rows = db.execute("SELECT item_id, location_id, owner_id, found_summary_public FROM items").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [("old-found", "mapo-yeonnam", None, 0)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM item_photos").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 

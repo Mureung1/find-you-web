@@ -78,12 +78,27 @@ function GoogleButton({ clientId, origin }: { clientId: string; origin: string }
   );
 }
 
-export function GoogleLoginPanel({ googleError }: { googleError: boolean }) {
+export function GoogleLoginPanel({ googleError, postPath }: { googleError: boolean; postPath?: string }) {
   const router = useRouter();
   const session = useSession();
   const account = session?.user;
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
+  const [previewPending, setPreviewPending] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
+
+  async function signInForPreview(profile: "author" | "visitor") {
+    setPreviewError(false);
+    setPreviewPending(true);
+    try {
+      const response = await fetch(`/api/auth/chat-preview/${profile}`, { method: "POST" });
+      if (!response.ok) throw new Error("Preview login failed");
+      window.location.assign(postPath ?? "/");
+    } catch {
+      setPreviewError(true);
+      setPreviewPending(false);
+    }
+  }
 
   async function logout() {
     setLogoutPending(true);
@@ -110,7 +125,19 @@ export function GoogleLoginPanel({ googleError }: { googleError: boolean }) {
       <section className={styles.panel} aria-label="로그인 상태">
         {session === undefined && <p role="status">로그인 상태를 확인하고 있어요.</p>}
         {session === null && <p className="input-error" role="alert">로그인 상태를 불러오지 못했습니다. 새로고침해 주세요.</p>}
-        {session && !session.google_client_id && <p>Google 로그인 설정을 준비 중입니다.</p>}
+        {session && !session.google_client_id && !session.chat_preview && <p>Google 로그인 설정을 준비 중입니다.</p>}
+        {session?.chat_preview && !account && (
+          <>
+            <p>미리보기에서 1:1 채팅을 시험할 계정을 선택해 주세요.</p>
+            <div className={styles.accountActions}>
+              <button className="primary-button" type="button" disabled={previewPending}
+                onClick={() => void signInForPreview("visitor")}>예시 문의자로 로그인</button>
+              <button className="secondary-button" type="button" disabled={previewPending}
+                onClick={() => void signInForPreview("author")}>예시 작성자로 로그인</button>
+            </div>
+            {previewError && <p className="input-error" role="alert">테스트 로그인에 실패했어요. 다시 시도해 주세요.</p>}
+          </>
+        )}
         {account && (
           <>
             {logoutError && <p className="input-error" role="alert">로그아웃에 실패했습니다. 다시 시도해 주세요.</p>}
@@ -130,8 +157,8 @@ export function GoogleLoginPanel({ googleError }: { googleError: boolean }) {
           </>
         )}
       </section>
-      <Link className={styles.backLink} href="/">
-        <ArrowLeft size={16} aria-hidden />공개 분실글 보기
+      <Link className={styles.backLink} href={postPath ?? "/"}>
+        <ArrowLeft size={16} aria-hidden />{postPath ? "게시글로 돌아가기" : "공개 게시글 보기"}
       </Link>
     </div>
   );

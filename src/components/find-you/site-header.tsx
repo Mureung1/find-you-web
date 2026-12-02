@@ -1,6 +1,6 @@
 "use client";
 
-import { LocateFixed, MapPin, Megaphone, Plus, ShieldCheck } from "lucide-react";
+import { LocateFixed, MapPin, Megaphone, MessageCircle, Plus, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AccountLink } from "./account-link";
@@ -36,7 +36,12 @@ export function SiteHeader() {
             <Plus size={17} aria-hidden />분실물 등록
           </Link>
         </nav>
-        <AccountLink />
+        <div className="header-account-actions">
+          <Link className="nav-link" href="/chat" aria-current={pathname.startsWith("/chat") ? "location" : undefined}>
+            <MessageCircle size={17} aria-hidden />채팅
+          </Link>
+          <AccountLink />
+        </div>
       </div>
     </header>
   );

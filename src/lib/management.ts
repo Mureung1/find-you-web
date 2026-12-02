@@ -12,6 +12,7 @@ export type OwnedItem = {
   region: string;
   dong: string;
   features: string | null;
+  description: string;
   status: "searching" | "held" | "returned";
   consent_to_publish: boolean;
   photo_positions: number[];

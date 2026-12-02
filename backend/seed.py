@@ -99,10 +99,12 @@ def seed_demo(db: Connection) -> None:
     )
     db.execute(
         """
-        INSERT OR IGNORE INTO items
-            (item_id, kind, location_id, category, title, event_date, features, status)
+        INSERT INTO items
+            (item_id, kind, location_id, category, title, event_date, features, status, found_summary_public)
         VALUES ('demo-found-01', 'found', 'mapo-seongsan', 'accessory',
-                '접이식 우산', '2026-11-21', '손잡이에 별 스티커', 'held')
+                '접이식 우산', '2026-11-21', '손잡이에 별 스티커', 'held', 1)
+        ON CONFLICT(item_id) DO UPDATE SET found_summary_public = 1
+        WHERE items.kind = 'found' AND items.owner_id IS NULL AND items.title = excluded.title
         """,
     )
     fixture = Path(__file__).with_name("fixtures") / "demo-umbrella.png"
@@ -113,3 +115,4 @@ def seed_demo(db: Connection) -> None:
         """,
         (fixture.read_bytes(),),
     )
+    db.execute("INSERT OR IGNORE INTO demo_found_thumbnail_sources (item_id) VALUES ('demo-found-01')")

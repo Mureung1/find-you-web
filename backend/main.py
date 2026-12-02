@@ -1,5 +1,8 @@
+import json
 import os
 from asyncio import Semaphore
+from base64 import b64decode
+from binascii import Error as Base64Error
 from contextlib import asynccontextmanager
 from pathlib import Path
 from sqlite3 import Connection, Row
@@ -16,14 +19,14 @@ from google.auth.exceptions import GoogleAuthError
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, claims, management, matching
-from .db import initialize, owned_found_items, public_lost_items
+from . import auth, chat, claims, management, matching
+from .db import found_catalog_items, initialize, public_data_published, public_lost_item, public_lost_items
 from .dependencies import DB, require_location
-from .images import photo_response, read_uploaded_photo
+from .images import demo_found_thumbnail, photo_response, public_data_thumbnail, read_uploaded_photo
 from .image_search import ImageRanker, catalog_photos
 from .models import (
-    CandidateQuery, CandidateResult, Category, Coordinates, FoundRegistration, Location,
-    LostImageKind, LostRegistration, OwnedFoundSummary, PhotoAnalysis, PublicLostItem, RegistrationResult,
+    CandidateQuery, CandidateResult, Category, Coordinates, FoundRegistration, FoundSummary, Location,
+    LostImageKind, LostRegistration, PhotoAnalysis, PublicLostDetail, PublicLostItem, RegistrationResult,
 )
 from .neighborhoods import neighborhood_at
 from .photo_description import PhotoDescriber
@@ -41,6 +44,11 @@ async def lifespan(app: FastAPI):
     }
     live = os.environ.get("FIND_YOU_LIVE") == "1"
     app.state.demo_mode = not live
+    app.state.chat_preview_origin = (
+        auth.CHAT_PREVIEW_ORIGIN
+        if not live and app.state.google_login is None and os.environ.get("FIND_YOU_CHAT_PREVIEW") == "1"
+        else None
+    )
     if live and (app.state.google_login is None or not app.state.google_login.secure_cookie):
         raise ValueError("FIND_YOU_LIVE=1 requires Google login and an HTTPS origin")
     initialize(app.state.db_path, with_demo=not live)
@@ -56,6 +64,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Find you API", lifespan=lifespan)
 app.include_router(management.router)
 app.include_router(claims.router)
+app.include_router(chat.router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -83,11 +92,12 @@ def health(db: DB) -> dict[str, str]:
 @app.get("/api/auth/session")
 def auth_session(request: Request, db: DB) -> dict:
     login = request.app.state.google_login
-    user = auth.current_user(db, request.cookies.get(auth.SESSION_COOKIE)) if login else None
+    user = auth.session_user(request, db)
     account = {**dict(user), "is_admin": auth.is_admin(request, user["user_id"])} if user else None
     return {
         "google_client_id": login.client_id if login else None,
-        "origin": login.origin if login else None,
+        "origin": auth.session_origin(request),
+        "chat_preview": request.app.state.chat_preview_origin is not None,
         "user": account,
         "demo_mode": request.app.state.demo_mode,
         "photo_description_available": request.app.state.photo_describer is not None,
@@ -117,15 +127,28 @@ async def google_login(request: Request, db: DB) -> RedirectResponse:
 
 @app.post("/api/auth/logout", status_code=204)
 def logout(request: Request, response: Response, db: DB) -> None:
-    login = request.app.state.google_login
-    if login is None:
+    origin = auth.session_origin(request)
+    if origin is None:
         return
-    auth.require_same_origin(request, login)
+    auth.require_same_origin(request, origin)
     token = request.cookies.get(auth.SESSION_COOKIE)
     if token:
         with db:
             auth.end_session(db, token)
-    response.delete_cookie(auth.SESSION_COOKIE, httponly=True, secure=login.secure_cookie, samesite="lax")
+    response.delete_cookie(auth.SESSION_COOKIE, httponly=True, secure=origin.startswith("https://"), samesite="lax")
+
+
+@app.post("/api/auth/chat-preview/{profile}", status_code=204)
+def chat_preview_login(profile: Literal["author", "visitor"], request: Request, response: Response, db: DB) -> None:
+    origin = request.app.state.chat_preview_origin
+    if origin is None or request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=404, detail="테스트 로그인을 이용할 수 없어요.")
+    auth.require_same_origin(request, origin)
+    token = auth.start_session(
+        db, f"chat-preview:{profile}", auth.CHAT_PREVIEW_PROFILES[profile], request.cookies.get(auth.SESSION_COOKIE),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(auth.SESSION_COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True, samesite="lax")
 
 
 @app.get("/api/locations")
@@ -173,6 +196,77 @@ def register_lost_item(item: LostRegistration, request: Request, db: DB) -> Regi
     return save_lost_item(db, item, owner_id)
 
 
+@app.get("/api/found-items")
+def list_public_found_items(
+    request: Request, db: DB,
+    q: Annotated[str, Query(max_length=100)] = "",
+    region: Annotated[str | None, Query(max_length=80)] = None,
+    location_id: Annotated[str | None, Query(max_length=80)] = None,
+    category: Category | None = None,
+    categories: Annotated[list[Category] | None, Query(max_length=7)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=101)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[FoundSummary]:
+    login_enabled = auth.session_origin(request) is not None
+    demo = request.app.state.demo_mode
+    published = public_data_published(db)
+    rows = found_catalog_items(
+        db, q, region, location_id, category, include_references=demo or published,
+        include_demo_thumbnails=demo, require_clear_thumbnail=published,
+        categories=tuple(categories or ()), limit=limit, offset=offset,
+    )
+    return [found_post(row, login_enabled) for row in rows]
+
+
+@app.get("/api/found-items/{item_id}/thumbnail")
+def public_found_thumbnail(item_id: str, request: Request, db: DB) -> Response:
+    demo = request.app.state.demo_mode
+    published = public_data_published(db)
+    if not demo and not published:
+        raise HTTPException(status_code=404, detail="공개 썸네일을 찾을 수 없어요.")
+    row = db.execute(
+        """
+        SELECT p.content, r.category, p.clear_thumbnail
+        FROM reference_found_photos p JOIN reference_found_items r USING (item_id)
+        WHERE r.item_id = ? AND (NOT ? OR p.clear_thumbnail = 1)
+        UNION ALL
+        SELECT p.content, i.category, 0
+        FROM demo_found_thumbnail_sources t JOIN items i USING (item_id) JOIN item_photos p USING (item_id)
+        WHERE i.item_id = ? AND ? AND i.kind = 'found' AND i.owner_id IS NULL AND i.found_summary_public = 1
+        AND p.position = (SELECT MIN(position) FROM item_photos WHERE item_id = i.item_id)
+        LIMIT 1
+        """,
+        (item_id, published, item_id, demo),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="공개 썸네일을 찾을 수 없어요.")
+    if published and row["clear_thumbnail"]:
+        return photo_response(public_data_thumbnail(row["content"]))
+    content = demo_found_thumbnail(row["content"], sensitive_category=row["category"] in ("card", "wallet"))
+    return photo_response(content, "image/png")
+
+
+@app.get("/api/found-items/{item_id}")
+def found_item_detail(item_id: str, request: Request, response: Response, db: DB) -> FoundSummary:
+    login_enabled = auth.session_origin(request) is not None
+    user = auth.session_user(request, db)
+    demo = request.app.state.demo_mode
+    published = public_data_published(db)
+    rows = found_catalog_items(
+        db, "", None, None, None, include_references=demo or published,
+        include_demo_thumbnails=demo, require_clear_thumbnail=published, item_id=item_id,
+    )
+    if not rows and user is not None:
+        rows = found_catalog_items(db, "", None, None, None, owner_id=user["user_id"], item_id=item_id)
+    if not rows:
+        raise HTTPException(status_code=404, detail="습득글을 찾을 수 없어요.")
+    response.headers["Cache-Control"] = "private, no-store"
+    summary = found_post(rows[0], login_enabled)
+    if user is not None and rows[0]["owner_id"] == user["user_id"]:
+        summary.is_author = True
+    return summary
+
+
 @app.get("/api/my/found-items")
 def list_my_found_items(
     request: Request, db: DB,
@@ -180,15 +274,17 @@ def list_my_found_items(
     region: Annotated[str | None, Query(max_length=80)] = None,
     location_id: Annotated[str | None, Query(max_length=80)] = None,
     category: Category | None = None,
-) -> list[OwnedFoundSummary]:
+) -> list[FoundSummary]:
     owner_id = auth.require_user(request, db)["user_id"]
-    return [owned_found_post(row) for row in owned_found_items(db, owner_id, q, region, location_id, category)]
+    return [found_post(row, True) for row in found_catalog_items(db, q, region, location_id, category, owner_id=owner_id)]
 
 
-def owned_found_post(row: Row) -> OwnedFoundSummary:
-    return OwnedFoundSummary(
+def found_post(row: Row, login_enabled: bool) -> FoundSummary:
+    return FoundSummary(
         item_id=row["item_id"], title=row["title"], category=row["category"],
         location=Location(**dict(row)), event_date=row["event_date"], status=row["status"],
+        chat_available=login_enabled and bool(row["contactable"]),
+        has_thumbnail=True if row["has_thumbnail"] else None,
     )
 
 
@@ -200,12 +296,12 @@ async def search_catalog_by_image(
     region: Annotated[str | None, Query(max_length=80)] = None,
     location_id: Annotated[str | None, Query(max_length=80)] = None,
     category: Category | None = None,
-) -> list[OwnedFoundSummary | PublicLostItem]:
+) -> list[FoundSummary | PublicLostItem]:
     owner_id = None
     if view == "found":
         owner_id = auth.require_user(request, db)["user_id"]
-    elif view == "all" and request.app.state.google_login:
-        user = auth.current_user(db, request.cookies.get(auth.SESSION_COOKIE))
+    elif view == "all":
+        user = auth.session_user(request, db)
         if user is not None:
             owner_id = user["user_id"]
     photo = await read_uploaded_photo(request)
@@ -215,18 +311,18 @@ async def search_catalog_by_image(
         lost = [] if view == "found" else public_lost_items(
             db, q, region, location_id, category, include_examples=view == "all",
         )
-        found = owned_found_items(db, owner_id, q, region, location_id, category) if owner_id is not None else []
+        found = found_catalog_items(db, q, region, location_id, category, owner_id=owner_id) if owner_id is not None else []
         return lost, found
 
-    def ranked_posts() -> list[OwnedFoundSummary | PublicLostItem]:
+    def ranked_posts() -> list[FoundSummary | PublicLostItem]:
         lost, found = catalog_rows()
         order = ranker.rank(photo.content, catalog_photos(db, lost, found, owner_id))
         if not order:
             return []
         # Read the published status again after inference in case a post was hidden or removed.
         lost, found = catalog_rows()
-        posts: dict[str, OwnedFoundSummary | PublicLostItem] = {row["item_id"]: public_lost_post(row) for row in lost}
-        posts.update((row["item_id"], owned_found_post(row)) for row in found)
+        posts: dict[str, FoundSummary | PublicLostItem] = {row["item_id"]: public_lost_post(row) for row in lost}
+        posts.update((row["item_id"], found_post(row, True)) for row in found)
         return [posts[item_id] for item_id in order if item_id in posts]
 
     slot = request.app.state.photo_description_slot
@@ -241,11 +337,15 @@ async def register_lost_item_with_image(
     request: Request, db: DB,
     x_lost_item: Annotated[str, Header(max_length=2500)],
     x_image_kind: Annotated[LostImageKind, Header()],
+    x_lost_description: Annotated[str | None, Header(max_length=5400)] = None,
 ) -> RegistrationResult:
     owner_id = auth.registration_owner(request, db)
     try:
-        item = LostRegistration.model_validate_json(unquote(x_lost_item, errors="strict"))
-    except (ValidationError, UnicodeError) as error:
+        fields = json.loads(unquote(x_lost_item, errors="strict"))
+        if isinstance(fields, dict) and x_lost_description is not None:
+            fields["description"] = b64decode(x_lost_description, validate=True).decode("utf-8")
+        item = LostRegistration.model_validate(fields)
+    except (ValidationError, UnicodeError, json.JSONDecodeError, Base64Error) as error:
         raise HTTPException(status_code=422, detail="분실글 입력 항목을 확인해 주세요.") from error
     require_location(db, item.location_id)
     photo = await read_uploaded_photo(request)
@@ -261,10 +361,12 @@ def save_lost_item(
     with db:
         db.execute(
             """
-            INSERT INTO items (item_id, kind, location_id, category, title, event_date, consent_to_publish, status, owner_id)
-            VALUES (?, 'lost', ?, ?, ?, ?, ?, 'searching', ?)
+            INSERT INTO items
+                (item_id, kind, location_id, category, title, event_date, consent_to_publish, status, owner_id, description)
+            VALUES (?, 'lost', ?, ?, ?, ?, ?, 'searching', ?, ?)
             """,
-            (item_id, item.location_id, item.category, item.title, item.event_date.isoformat(), item.consent_to_publish, owner_id),
+            (item_id, item.location_id, item.category, item.title, item.event_date.isoformat(),
+             item.consent_to_publish, owner_id, item.description),
         )
         if image is not None:
             db.execute(
@@ -272,6 +374,21 @@ def save_lost_item(
                 (item_id, *image),
             )
     return RegistrationResult(item_id=item_id)
+
+
+@app.get("/api/lost-items/{item_id}")
+def public_lost_detail(item_id: str, db: DB, request: Request, response: Response) -> PublicLostDetail:
+    row = public_lost_item(db, item_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="공개 분실글을 찾을 수 없어요.")
+    user = auth.session_user(request, db)
+    response.headers["Cache-Control"] = "private, no-store"
+    return PublicLostDetail(
+        **public_lost_post(row).model_dump(),
+        description=row["description"],
+        chat_available=auth.session_origin(request) is not None and row["owner_id"] is not None,
+        is_author=True if user is not None and row["owner_id"] == user["user_id"] else None,
+    )
 
 
 @app.get("/api/lost-items/{item_id}/image")
@@ -296,10 +413,12 @@ def register_found_item(item: FoundRegistration, request: Request, db: DB) -> Re
     with db:
         db.execute(
             """
-            INSERT INTO items (item_id, kind, location_id, category, title, event_date, features, status, owner_id)
-            VALUES (?, 'found', ?, ?, ?, ?, ?, 'held', ?)
+            INSERT INTO items
+                (item_id, kind, location_id, category, title, event_date, features, status, owner_id, found_summary_public)
+            VALUES (?, 'found', ?, ?, ?, ?, ?, 'held', ?, ?)
             """,
-            (item_id, item.location_id, item.category, item.title, item.event_date.isoformat(), item.features, owner_id),
+            (item_id, item.location_id, item.category, item.title, item.event_date.isoformat(), item.features,
+             owner_id, item.consent_to_publish),
         )
     return RegistrationResult(item_id=item_id)
 

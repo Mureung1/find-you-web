@@ -17,6 +17,8 @@ from google.oauth2.id_token import verify_oauth2_token
 
 SESSION_COOKIE = "find_you_session"
 SESSION_SECONDS = 7 * 24 * 60 * 60
+CHAT_PREVIEW_ORIGIN = "http://127.0.0.1:3000"
+CHAT_PREVIEW_PROFILES = {"author": "예시 작성자", "visitor": "예시 문의자"}
 
 
 @dataclass(frozen=True)
@@ -106,16 +108,17 @@ def start_session(db: sqlite3.Connection, subject: str, name: str, old_token: st
     return token
 
 
-def current_user(db: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
+def current_user(db: sqlite3.Connection, token: str | None, *, preview: bool | None = None) -> sqlite3.Row | None:
     if not token:
         return None
     return db.execute(
         """
         SELECT u.user_id, u.display_name
         FROM sessions s JOIN users u ON s.user_id = u.user_id
-        WHERE s.token_hash = ? AND s.expires_at > ?
+        WHERE s.token_hash = :token_hash AND s.expires_at > :now
+          AND (:preview IS NULL OR (u.google_sub IN ('chat-preview:author', 'chat-preview:visitor')) = :preview)
         """,
-        (session_hash(token), int(time())),
+        {"token_hash": session_hash(token), "now": int(time()), "preview": preview},
     ).fetchone()
 
 
@@ -123,24 +126,35 @@ def end_session(db: sqlite3.Connection, token: str) -> None:
     db.execute("DELETE FROM sessions WHERE token_hash = ?", (session_hash(token),))
 
 
-def require_same_origin(request: Request, login: GoogleLogin) -> None:
-    if request.headers.get("origin") != login.origin:
+def session_origin(request: Request) -> str | None:
+    login = request.app.state.google_login
+    return login.origin if login is not None else request.app.state.chat_preview_origin
+
+
+def session_user(request: Request, db: sqlite3.Connection) -> sqlite3.Row | None:
+    if session_origin(request) is None:
+        return None
+    return current_user(db, request.cookies.get(SESSION_COOKIE), preview=request.app.state.chat_preview_origin is not None)
+
+
+def require_same_origin(request: Request, origin: str) -> None:
+    if request.headers.get("origin") != origin:
         raise HTTPException(status_code=403, detail="로그인에 등록된 사이트 주소에서 다시 시도해 주세요.")
 
 
 def registration_owner(request: Request, db: sqlite3.Connection) -> str | None:
-    if request.app.state.google_login is None:
+    if session_origin(request) is None:
         return None
     return require_user(request, db, write=True)["user_id"]
 
 
 def require_user(request: Request, db: sqlite3.Connection, *, write: bool = False) -> sqlite3.Row:
-    login = request.app.state.google_login
-    user = current_user(db, request.cookies.get(SESSION_COOKIE))
-    if login is None or user is None:
+    origin = session_origin(request)
+    user = session_user(request, db)
+    if origin is None or user is None:
         raise HTTPException(status_code=401, detail="Google 계정으로 로그인해 주세요.")
     if write:
-        require_same_origin(request, login)
+        require_same_origin(request, origin)
     return user
 
 

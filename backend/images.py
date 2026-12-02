@@ -5,7 +5,7 @@ from struct import error as StructError
 
 from fastapi import HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageFilter, ImageOps, UnidentifiedImageError
 
 from .models import today_in_korea
 
@@ -59,6 +59,27 @@ def _prepare_photo(data: bytes, declared_type: str | None = None, *, read_captur
 
 def sanitize_photo(data: bytes, declared_type: str | None = None) -> bytes:
     return _prepare_photo(data, declared_type).content
+
+
+def demo_found_thumbnail(data: bytes, *, sensitive_category: bool) -> bytes:
+    # Shrink and blur before encoding so the preview carries only coarse colors and shapes.
+    side = 14 if sensitive_category else 40
+    with Image.open(BytesIO(data)) as source:
+        reduced = ImageOps.contain(source.convert("RGB"), (side, side), Image.Resampling.BOX)
+        thumbnail = reduced.filter(ImageFilter.GaussianBlur(radius=1.6))
+        thumbnail.info.clear()
+        with BytesIO() as output:
+            thumbnail.save(output, format="PNG")
+            return output.getvalue()
+
+
+def public_data_thumbnail(data: bytes) -> bytes:
+    with Image.open(BytesIO(data)) as source, BytesIO() as output:
+        thumbnail = source.convert("RGB")
+        thumbnail.thumbnail((360, 360), Image.Resampling.LANCZOS)
+        thumbnail.info.clear()
+        thumbnail.save(output, format="JPEG", quality=90, optimize=True)
+        return output.getvalue()
 
 
 def photo_response(content: bytes, content_type: str = "image/jpeg") -> Response:

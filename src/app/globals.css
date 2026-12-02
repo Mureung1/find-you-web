@@ -185,6 +185,12 @@
   gap: .55rem;
 }
 
+.header-account-actions {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+
 .nav-link {
   display: inline-flex;
   justify-content: center;

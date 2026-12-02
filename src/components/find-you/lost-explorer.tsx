@@ -1,14 +1,15 @@
 "use client";
 
-import { Camera, ChevronDown, FileText, House, LocateFixed, MapPin, Plus, Search, SlidersHorizontal, X } from "lucide-react";
+import { Camera, ChevronDown, FileText, House, LocateFixed, MapPin, MessageCircle, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { type FormEvent, type MouseEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocations } from "@/hooks/use-locations";
 import { useSession } from "@/hooks/use-session";
-import { ApiError, categories, type Category, type LostItem, type OwnedFoundItem, publicLostImageUrl, requestApi } from "@/lib/find-you";
+import { ApiError, categories, type Category, type FoundItem, foundItemPath, foundPageSize, foundStatusLabels, foundThumbnailUrl, type LostItem, lostItemPath, lostItemPhoto, requestApi } from "@/lib/find-you";
 import { AccountLink } from "./account-link";
 import { NeighborhoodPicker, regionPrefix } from "./neighborhood-picker";
+import { PostChatButton } from "./post-chat-button";
 import { SiteBrand } from "./site-header";
 import styles from "./lost-explorer.module.css";
 
@@ -23,6 +24,7 @@ const categoryGroups: { label: string; categories: Category[] }[] = [
 const navigation = [
   { href: "/", label: "홈", icon: House },
   { href: "/match", label: "특징으로 찾기", icon: LocateFixed },
+  { href: "/chat", label: "채팅", icon: MessageCircle },
   { href: "/my-items", label: "내 글", icon: FileText },
 ];
 const views = {
@@ -31,16 +33,8 @@ const views = {
   lost: { href: "/lost", label: "분실했어요", title: "분실했어요", writeHref: "/lost/new", writeLabel: "분실글 쓰기" },
 } as const;
 export type CatalogView = keyof typeof views;
-type CatalogItem = (LostItem & { kind?: "lost" }) | OwnedFoundItem;
+type CatalogItem = (LostItem & { kind?: "lost" }) | FoundItem;
 const desktopQuery = "(min-width: 761px)";
-const examplePhotos: Partial<Record<string, string>> = {
-  "demo-lost-01": "white-earbuds",
-  "demo-lost-02": "brown-wallet",
-  "demo-lost-03": "black-folding-umbrella",
-  "demo-lost-04": "green-transit-card",
-  "demo-lost-05": "purple-backpack",
-  "demo-lost-06": "gray-scarf",
-};
 
 function subscribeToDesktop(notify: () => void) {
   const query = window.matchMedia(desktopQuery);
@@ -54,6 +48,8 @@ function desktopSnapshot() {
 
 type SearchRequest = { filters: typeof defaults };
 type SearchResult<T> = { request?: SearchRequest; items: T[] | null };
+type CategoryGroup = (typeof categoryGroups)[number];
+type FoundSearchResult = SearchResult<FoundItem> & { category: CategoryGroup | null; page: number };
 type SearchPhoto = { file: File; preview: string };
 type ImageSearchResult = SearchResult<CatalogItem> & { photo: SearchPhoto; ownerId?: string; error?: string };
 
@@ -79,24 +75,21 @@ function dateLabel(value: string, today: string) {
 }
 
 function ItemStatus({ item }: { item: CatalogItem }) {
-  const status = item.kind === "found"
-    ? item.status === "held" ? "보관 중" : "반환 완료"
+  const status = item.kind === "found" ? foundStatusLabels[item.status]
     : item.status === "searching" ? "찾는 중" : "찾음 완료";
   return <span className={styles.status} data-state={item.status}>{status}</span>;
 }
 
-function ItemVisual({ item, detail = false }: { item: CatalogItem; detail?: boolean }) {
-  const examplePhoto = item.kind !== "found" && item.example_source ? examplePhotos[item.item_id] : undefined;
-  const imageKind = item.kind === "found" ? undefined : item.image_kind;
-  const photoUrl = imageKind ? publicLostImageUrl(item.item_id)
-    : examplePhoto ? `/images/lost-items/${examplePhoto}.webp` : undefined;
-  const photoLabel = imageKind === "illustration" ? "참고 이미지" : examplePhoto ? "참고 사진" : "사진";
+function ItemVisual({ item }: { item: CatalogItem }) {
+  const photo = item.kind === "found"
+    ? item.has_thumbnail && { src: foundThumbnailUrl(item.item_id), unoptimized: true }
+    : lostItemPhoto(item);
   const { icon: Icon } = categories[item.category];
-  if (!photoUrl) return <Icon size={detail ? 50 : 56} strokeWidth={1.5} aria-hidden />;
+  if (!photo) return <Icon size={56} strokeWidth={1.5} aria-hidden />;
   return (
-    <Image className={styles.postPhoto} src={photoUrl} unoptimized={Boolean(imageKind)}
-      alt={detail ? `${item.title} ${photoLabel}` : ""} fill
-      sizes={detail ? "(max-width: 760px) 100vw, 304px" : "(max-width: 760px) 46vw, (max-width: 1152px) 23vw, 272px"} />
+    <Image className={item.kind === "found" ? styles.foundThumbnail : styles.postPhoto}
+      src={photo.src} unoptimized={photo.unoptimized}
+      alt="" fill sizes="(max-width: 760px) 46vw, (max-width: 1152px) 23vw, 272px" />
   );
 }
 
@@ -104,38 +97,46 @@ function ItemCard({ item, today, selected, onOpen }: {
   item: CatalogItem;
   today: string;
   selected: boolean;
-  onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
+  onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { label: category } = categories[item.category];
+  const content = (
+    <>
+      <span className={styles.cardIcon} data-category={item.category}>
+        <ItemVisual item={item} />
+        <ItemStatus item={item} />
+      </span>
+      <span className={styles.cardContent}>
+        <span className={styles.cardTitle}>{item.title}</span>
+        <span className={styles.cardMeta}>
+          <span><MapPin size={13} aria-hidden />{item.status === "reference" ? item.location.region : item.location.dong}</span>
+          <span><time dateTime={item.event_date}>{dateLabel(item.event_date, today)}</time></span>
+        </span>
+        <span className={styles.cardCategory}>{category}</span>
+        {item.kind === "found" ? <span className={styles.referenceLabel}>습득글</span>
+          : item.image_kind === "illustration" && <span className={styles.referenceLabel}>참고 이미지</span>}
+      </span>
+    </>
+  );
   return (
     <li id={item.item_id}>
-      <button className={styles.card} type="button" onClick={onOpen} aria-haspopup="dialog" aria-expanded={selected}
-        aria-controls={selected ? "lost-details-panel" : undefined}>
-        <span className={styles.cardIcon} data-category={item.category}>
-          <ItemVisual item={item} />
-          <ItemStatus item={item} />
-        </span>
-        <span className={styles.cardContent}>
-          <span className={styles.cardTitle}>{item.title}</span>
-          <span className={styles.cardMeta}>
-            <span><MapPin size={13} aria-hidden />{item.location.dong}</span>
-            <span><time dateTime={item.event_date}>{dateLabel(item.event_date, today)}</time></span>
-          </span>
-          <span className={styles.cardCategory}>{category}</span>
-          {item.kind === "found" ? <span className={styles.referenceLabel}>내 습득글</span>
-            : item.image_kind === "illustration" && <span className={styles.referenceLabel}>참고 이미지</span>}
-        </span>
-      </button>
+      {onOpen ? (
+        <button className={styles.card} type="button" onClick={onOpen} aria-haspopup="dialog" aria-expanded={selected}
+          aria-controls={selected ? "lost-details-panel" : undefined}>{content}</button>
+      ) : (
+        <Link className={styles.card} href={item.kind === "found" ? foundItemPath(item.item_id) : lostItemPath(item.item_id)}>
+          {content}
+        </Link>
+      )}
     </li>
   );
 }
 
-function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void }) {
+function ItemDetail({ item, onClose }: { item: FoundItem; onClose: () => void }) {
   const desktop = useSyncExternalStore(subscribeToDesktop, desktopSnapshot, () => false);
   const desktopPanel = useRef<HTMLElement>(null);
   const mobileDialog = useRef<HTMLDialogElement>(null);
   const { label: category } = categories[item.category];
-  const source = item.kind === "found" ? undefined : item.example_source;
 
   useEffect(() => {
     if (desktop) {
@@ -148,7 +149,7 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
   const content = (
     <>
       <div className={styles.detailBanner} data-category={item.category}>
-        <ItemVisual item={item} detail />
+        <ItemVisual item={item} />
         <button type="button" className={styles.detailClose} aria-label="상세보기 닫기" onClick={onClose}>
           <X size={20} aria-hidden />
         </button>
@@ -156,21 +157,20 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
       <div className={styles.detailBody}>
         <ItemStatus item={item} />
         <h2 id="lost-details-title">{item.title}</h2>
-        {item.kind !== "found" && item.image_kind === "illustration" && <p className={styles.referenceLabel}>작성자가 만든 참고 이미지</p>}
         <dl>
           <div><dt>물건 종류</dt><dd>{category}</dd></div>
           <div><dt>동네</dt><dd>{item.location.region} {item.location.dong}</dd></div>
-          <div><dt>{item.kind === "found" ? "습득일" : "분실일"}</dt><dd><time dateTime={item.event_date}>{item.event_date}</time></dd></div>
+          <div><dt>습득일</dt><dd><time dateTime={item.event_date}>{item.event_date}</time></dd></div>
         </dl>
-        {item.kind === "found" && <Link className={styles.manageItem} href={`/my-items#${item.item_id}`}>내 글에서 관리</Link>}
-        {source && (
-          <details className={styles.sourceDetails} key={item.item_id}>
-            <summary>출처 및 사진 정보</summary>
-            <p>동네·분실일·상태는 시연용이며, 사진은 생성한 참고 이미지입니다.</p>
-            <p>원자료 습득일 <time dateTime={source.found_on}>{source.found_on}</time></p>
-            <a href={source.url}>{source.name}</a>
-          </details>
-        )}
+        {item.status === "held" && <Link className={styles.manageItem} href="/match">특징으로 찾기</Link>}
+        {item.status === "reference" && <p>
+          현재 보관 상태를 확인할 수 없는 공개 자료입니다.{" "}
+          <a href="https://www.data.go.kr/data/15058696/openapi.do">경찰청 습득물정보</a>{" · "}
+          <a href="https://www.data.go.kr/data/15057670/openapi.do">포털기관 습득물정보</a>
+        </p>}
+        {item.chat_available && <div className={styles.detailContact}>
+          <PostChatButton itemId={item.item_id} kind="found" />
+        </div>}
       </div>
     </>
   );
@@ -190,20 +190,22 @@ function ItemDetail({ item, onClose }: { item: CatalogItem; onClose: () => void 
   );
 }
 
-export function LostExplorer({ initialItems, date, view }: {
+export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   initialItems: LostItem[] | null;
+  initialFoundItems: FoundItem[] | null;
   date: string;
   view: CatalogView;
 }) {
   const [keyword, setKeyword] = useState("");
-  const [category, setCategory] = useState<(typeof categoryGroups)[number] | null>(null);
+  const [category, setCategory] = useState<CategoryGroup | null>(null);
   const [request, setRequest] = useState<SearchRequest>();
   const [lostResult, setLostResult] = useState<SearchResult<LostItem>>();
-  const [foundResult, setFoundResult] = useState<SearchResult<OwnedFoundItem> & { ownerId: string }>();
+  const [foundResult, setFoundResult] = useState<FoundSearchResult>();
+  const [foundPage, setFoundPage] = useState(0);
   const [photo, setPhoto] = useState<SearchPhoto>();
   const [imageResult, setImageResult] = useState<ImageSearchResult>();
   const [photoValidation, setPhotoValidation] = useState("");
-  const [selected, setSelected] = useState<CatalogItem>();
+  const [selected, setSelected] = useState<FoundItem>();
   const [filtersOpen, setFiltersOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   const keywordInput = useRef<HTMLInputElement>(null);
@@ -232,18 +234,21 @@ export function LostExplorer({ initialItems, date, view }: {
   }, [photo, view, request]);
 
   useEffect(() => {
-    if (!ownerId || photo) return;
+    if (photo || view === "lost" || (!request && !category && foundPage === 0)) return;
     const controller = new AbortController();
     const params = new URLSearchParams(Object.entries(request?.filters ?? defaults).filter(([, value]) => value));
-    requestApi<OwnedFoundItem[]>(`my/found-items?${params}`, { signal: controller.signal })
+    params.set("limit", String(foundPageSize + 1));
+    params.set("offset", String(foundPage * foundPageSize));
+    category?.categories.forEach((value) => params.append("categories", value));
+    requestApi<FoundItem[]>(`found-items?${params}`, { signal: controller.signal })
       .then((items) => {
-        if (!controller.signal.aborted) setFoundResult({ ownerId, request, items });
+        if (!controller.signal.aborted) setFoundResult({ request, category, page: foundPage, items });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setFoundResult({ ownerId, request, items: null });
+        if (!controller.signal.aborted) setFoundResult({ request, category, page: foundPage, items: null });
       });
     return () => controller.abort();
-  }, [ownerId, photo, request]);
+  }, [category, foundPage, photo, request, view]);
 
   useEffect(() => {
     if (!photo || (view === "found" && !ownerId)) return;
@@ -274,6 +279,7 @@ export function LostExplorer({ initialItems, date, view }: {
   useEffect(() => {
     if (searchTerm === filters.q) return;
     const timer = window.setTimeout(() => {
+      setFoundPage(0);
       setRequest((previous) => ({ filters: { ...(previous?.filters ?? defaults), q: searchTerm } }));
     }, 280);
     return () => window.clearTimeout(timer);
@@ -281,16 +287,20 @@ export function LostExplorer({ initialItems, date, view }: {
 
   const lostItems = view === "found" ? [] : !request ? initialItems
     : lostResult?.request === request ? lostResult.items : undefined;
-  const foundItems = !ownerId ? [] : foundResult?.ownerId === ownerId && foundResult.request === request
-    ? foundResult.items : undefined;
+  const foundItems = view === "lost" ? [] : !request && !category && foundPage === 0 ? initialFoundItems
+    : foundResult && foundResult.request === request && foundResult.category === category && foundResult.page === foundPage
+      ? foundResult.items : undefined;
+  const nextFoundPage = (foundItems?.length ?? 0) > foundPageSize;
   const activeImageResult = photo && imageResult?.photo === photo && imageResult.request === request
     && imageResult.ownerId === ownerId ? imageResult : undefined;
-  const combined: CatalogItem[] = photo ? activeImageResult?.items ?? [] : [...(lostItems ?? []), ...(foundItems ?? [])];
+  const combined: CatalogItem[] = photo ? activeImageResult?.items ?? [] : [
+    ...(foundPage === 0 ? lostItems ?? [] : []), ...(foundItems?.slice(0, foundPageSize) ?? []),
+  ];
   if (!photo && foundItems?.length) combined.sort((left, right) => right.event_date.localeCompare(left.event_date));
   const items = category ? combined.filter((item) => category.categories.includes(item.category)) : combined;
-  const foundLoginRequired = view === "found" && session !== undefined && !ownerId;
+  const foundLoginRequired = Boolean(photo && view === "found" && session !== undefined && !ownerId);
   const loadingItems = photo ? !activeImageResult && !foundLoginRequired
-    : lostItems === undefined || foundItems === undefined || (view === "found" && session === undefined);
+    : lostItems === undefined || foundItems === undefined;
   const searchFailed = photo ? activeImageResult?.items === null : lostItems === null || foundItems === null;
   const neighborhood = filters.region ? `${regionPrefix}${filters.region}` : filters.location_id;
   const neighborhoodName = filters.region || locations.find(({ location_id }) => location_id === filters.location_id)?.dong;
@@ -298,11 +308,12 @@ export function LostExplorer({ initialItems, date, view }: {
   const resultsSubject = [neighborhoodName, category?.label].filter(Boolean).join(" ");
   const resultsTitle = photo ? "사진 검색 결과"
     : filters.q ? `‘${filters.q}’ 검색 결과` : [resultsSubject, activeView.title].filter(Boolean).join(" ");
-  const suggestions = [...new Set(initialItems?.map((item) => item.title))].slice(0, 8);
+  const suggestions = [...new Set([...(initialItems ?? []), ...(initialFoundItems ?? [])].map((item) => item.title))].slice(0, 8);
   const showRail = Boolean(selected || (!photo && suggestions.length));
 
   function applySearch(query: string) {
     setSelected(undefined);
+    setFoundPage(0);
     setRequest({ filters: { ...filters, q: query } });
     results.current?.focus({ preventScroll: true });
     results.current?.scrollIntoView({ block: "start" });
@@ -337,6 +348,7 @@ export function LostExplorer({ initialItems, date, view }: {
     setKeyword("");
     setCategory(null);
     setSelected(undefined);
+    setFoundPage(0);
     setPhoto(undefined);
     setImageResult(undefined);
     setPhotoValidation("");
@@ -358,14 +370,23 @@ export function LostExplorer({ initialItems, date, view }: {
   function changeNeighborhood(value: string) {
     const isRegion = value.startsWith(regionPrefix);
     setSelected(undefined);
+    setFoundPage(0);
     setRequest({ filters: {
       q: searchTerm, region: isRegion ? value.slice(regionPrefix.length) : "", location_id: isRegion ? "" : value,
     } });
   }
 
-  function changeCategory(group: (typeof categoryGroups)[number] | null) {
+  function changeCategory(group: CategoryGroup | null) {
     setCategory(group);
     setSelected(undefined);
+    setFoundPage(0);
+  }
+
+  function changeFoundPage(page: number) {
+    setSelected(undefined);
+    setFoundPage(page);
+    results.current?.focus({ preventScroll: true });
+    results.current?.scrollIntoView({ block: "start" });
   }
 
   function closeDetails() {
@@ -389,7 +410,8 @@ export function LostExplorer({ initialItems, date, view }: {
               }} />
             <button type="submit" aria-label="검색"><Search size={20} aria-hidden /></button>
             <button type="button" ref={imageButton} className={styles.imageSearchButton}
-              aria-label="사진으로 검색" title="사진으로 검색" disabled={view === "found" && !ownerId}
+              aria-label="사진으로 검색" title={view === "found" ? "내 습득글 사진으로 검색" : "사진으로 검색"}
+              disabled={view === "found" && !ownerId}
               onClick={() => imageInput.current?.click()}><Camera size={19} aria-hidden /></button>
             <input ref={imageInput} type="file" hidden accept="image/jpeg,image/png,image/webp"
               aria-label="검색할 사진 선택" onChange={(event) => {
@@ -411,6 +433,7 @@ export function LostExplorer({ initialItems, date, view }: {
           </nav>
           <nav className={styles.shortcuts} aria-label="분실물 서비스">
             <Link href="/match"><LocateFixed size={16} aria-hidden />특징으로 찾기</Link>
+            <Link href="/chat"><MessageCircle size={16} aria-hidden />채팅</Link>
             <Link href="/my-items"><FileText size={16} aria-hidden />내 글</Link>
           </nav>
         </div>
@@ -426,7 +449,7 @@ export function LostExplorer({ initialItems, date, view }: {
           {photo && <div className={styles.imageSearchSummary}>
             <Image src={photo.preview} alt="검색에 사용한 사진" width={42} height={42} unoptimized />
             <div>
-              <strong>유사한 사진순</strong>
+              <strong>{view === "found" ? "내 습득글 사진 유사도순" : "유사한 사진순"}</strong>
               <span title={photo.file.name}>{photo.file.name}</span>
             </div>
             <button type="button" onClick={removePhoto} aria-label="검색 사진 제거"><X size={17} aria-hidden /></button>
@@ -446,7 +469,9 @@ export function LostExplorer({ initialItems, date, view }: {
             </div>
             <div className={styles.resultsTools}>
               {(hasFilters || keyword) && <button type="button" onClick={reset}>초기화</button>}
-              <span role="status">{!foundLoginRequired && (!loadingItems || items.length > 0) && `총 ${items.length}건`}</span>
+              <span role="status">{!foundLoginRequired && (!loadingItems || items.length > 0) && (
+                !photo && (nextFoundPage || foundPage > 0) ? `${items.length}건 표시` : `총 ${items.length}건`
+              )}</span>
             </div>
           </div>
           {locationsError && <p className={styles.locationError} role="alert">
@@ -474,21 +499,33 @@ export function LostExplorer({ initialItems, date, view }: {
                 <button type="button" className="secondary-button" onClick={() => setRequest({ filters })}>다시 검색</button>
               </div>}
               {foundLoginRequired && <div className={styles.resultMessage}>
-                <p>로그인하면 내가 등록한 습득글을 볼 수 있어요.</p>
+                <p>내 습득글의 사진으로 검색하려면 로그인해 주세요.</p>
                 <Link className="secondary-button" href="/login">로그인</Link>
               </div>}
               {!loadingItems && !searchFailed && !foundLoginRequired && items.length === 0 && <div className={styles.resultMessage} role="status">
                 <p>{photo ? "조건에 맞는 사진이 있는 게시글이 없어요." : hasFilters ? "조건에 맞는 게시글이 없어요."
-                  : view === "found" ? "내가 등록한 습득글이 없어요." : "등록된 공개 분실글이 없어요."}</p>
+                  : view === "found" ? "등록된 공개 습득글이 없어요." : "등록된 공개 게시글이 없어요."}</p>
                 {hasFilters && <button type="button" className="secondary-button" onClick={reset}>검색·필터 초기화</button>}
               </div>}
               {items.length > 0 && (
                 <ul className={styles.cards} role="list">
                   {items.map((item) => (
                     <ItemCard key={item.item_id} item={item} today={date} selected={selected?.item_id === item.item_id}
-                      onOpen={(event) => { opener.current = event.currentTarget; setSelected(item); }} />
+                      onOpen={view === "found" && item.kind === "found" ? (event) => {
+                        opener.current = event.currentTarget;
+                        setSelected(item);
+                      } : undefined} />
                   ))}
                 </ul>
+              )}
+              {!photo && (foundPage > 0 || nextFoundPage) && (
+                <nav className={styles.pagination} aria-label="습득글 페이지">
+                  <button className="secondary-button" type="button" disabled={foundPage === 0 || loadingItems}
+                    onClick={() => changeFoundPage(foundPage - 1)}>이전</button>
+                  <span aria-current="page">{foundPage + 1}페이지</span>
+                  <button className="secondary-button" type="button" disabled={!nextFoundPage || loadingItems}
+                    onClick={() => changeFoundPage(foundPage + 1)}>다음</button>
+                </nav>
               )}
             </div>
             {showRail && (

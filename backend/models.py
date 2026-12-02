@@ -29,6 +29,7 @@ LocationID = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 LostImageKind = Literal["uploaded", "illustration"]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=80)]
 Features = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
+LostDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 
 
 def today_in_korea() -> date:
@@ -88,10 +89,12 @@ class Registration(BaseModel):
 
 class LostRegistration(Registration):
     consent_to_publish: bool = False
+    description: LostDescription = ""
 
 
 class FoundRegistration(Registration):
     features: Features
+    consent_to_publish: bool = False
 
 
 class RegistrationResult(BaseModel):
@@ -115,11 +118,20 @@ class PublicLostItem(BaseModel):
     image_kind: LostImageKind | None = None
 
 
-class OwnedFoundSummary(BaseModel):
+class PublicLostDetail(PublicLostItem):
+    description: str
+    chat_available: bool
+    is_author: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class FoundSummary(BaseModel):
     kind: Literal["found"] = "found"
     item_id: str
     title: str
     category: Category
     location: Location
     event_date: date
-    status: Literal["held", "returned"]
+    status: Literal["held", "returned", "reference"]
+    chat_available: bool
+    has_thumbnail: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    is_author: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)

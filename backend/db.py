@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS items (
     title TEXT NOT NULL,
     event_date TEXT NOT NULL,
     features TEXT,
+    description TEXT NOT NULL DEFAULT '',
     consent_to_publish INTEGER NOT NULL DEFAULT 0 CHECK (consent_to_publish IN (0, 1)),
+    found_summary_public INTEGER NOT NULL DEFAULT 0 CHECK (found_summary_public IN (0, 1)),
     status TEXT NOT NULL,
     owner_id TEXT REFERENCES users(user_id),
     CHECK (
@@ -59,6 +61,32 @@ CREATE TABLE IF NOT EXISTS lost_item_images (
     kind TEXT NOT NULL CHECK (kind IN ('uploaded', 'illustration')),
     content BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chats (
+    chat_id TEXT PRIMARY KEY NOT NULL,
+    item_id TEXT REFERENCES items(item_id) ON DELETE SET NULL,
+    item_title TEXT NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    visitor_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    updated_at TEXT NOT NULL,
+    CHECK (owner_id != visitor_id),
+    UNIQUE (item_id, visitor_id)
+);
+
+CREATE INDEX IF NOT EXISTS chats_by_owner ON chats(owner_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS chats_by_visitor ON chats(visitor_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+    sender_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (chat_id, sender_id, client_id)
+);
+
+CREATE INDEX IF NOT EXISTS chat_messages_by_chat ON chat_messages(chat_id, message_id);
 
 CREATE TABLE IF NOT EXISTS claims (
     claim_id TEXT PRIMARY KEY NOT NULL,
@@ -93,6 +121,31 @@ CREATE TABLE IF NOT EXISTS imported_items (
     PRIMARY KEY (dataset_id, record_id)
 );
 
+CREATE TABLE IF NOT EXISTS reference_found_items (
+    item_id TEXT PRIMARY KEY NOT NULL,
+    source_record_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    region TEXT NOT NULL,
+    event_date TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reference_found_photos (
+    item_id TEXT PRIMARY KEY NOT NULL REFERENCES reference_found_items(item_id) ON DELETE CASCADE,
+    content BLOB NOT NULL,
+    clear_thumbnail INTEGER NOT NULL DEFAULT 0 CHECK (clear_thumbnail IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS catalog_settings (
+    name TEXT PRIMARY KEY NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS demo_found_thumbnail_sources (
+    item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(item_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS reference_found_by_date ON reference_found_items(event_date DESC, item_id);
+
 CREATE INDEX IF NOT EXISTS public_items_date ON items(event_date DESC, item_id)
     WHERE kind = 'lost' AND consent_to_publish = 1;
 
@@ -112,6 +165,10 @@ def connect(path: Path) -> sqlite3.Connection:
     return db
 
 
+def public_data_published(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM catalog_settings WHERE name = 'publish_public_data'").fetchone() is not None
+
+
 def initialize(path: Path, *, with_demo: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect(path)) as db, db:
@@ -121,13 +178,31 @@ def initialize(path: Path, *, with_demo: bool = True) -> None:
         legacy = "place" in columns
         if legacy:
             db.execute("ALTER TABLE locations RENAME COLUMN place TO dong")
-        if not any(row["name"] == "owner_id" for row in db.execute("PRAGMA table_info(items)")):
+        item_columns = {row["name"] for row in db.execute("PRAGMA table_info(items)")}
+        if "owner_id" not in item_columns:
             db.execute("ALTER TABLE items ADD COLUMN owner_id TEXT REFERENCES users(user_id)")
+        if "description" not in item_columns:
+            db.execute("ALTER TABLE items ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        if "found_summary_public" not in item_columns:
+            db.execute("""
+                ALTER TABLE items ADD COLUMN found_summary_public INTEGER NOT NULL DEFAULT 0
+                CHECK (found_summary_public IN (0, 1))
+            """)
+        photo_columns = {row["name"] for row in db.execute("PRAGMA table_info(reference_found_photos)")}
+        if "clear_thumbnail" not in photo_columns:
+            db.execute("""
+                ALTER TABLE reference_found_photos ADD COLUMN clear_thumbnail INTEGER NOT NULL DEFAULT 0
+                CHECK (clear_thumbnail IN (0, 1))
+            """)
         db.execute("CREATE INDEX IF NOT EXISTS items_by_owner ON items(owner_id, event_date DESC)")
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS public_found_by_date ON items(event_date DESC, item_id)
+            WHERE kind = 'found' AND found_summary_public = 1
+        """)
         seed_neighborhoods(db)
         if legacy:
             migrate_demo_locations(db)
-        if with_demo:
+        if with_demo and not public_data_published(db):
             seed_demo(db)
 
 
@@ -154,35 +229,74 @@ def public_lost_items(
     ).fetchall()
 
 
-def owned_found_items(
-    db: sqlite3.Connection, owner_id: str, query: str, region: str | None, location_id: str | None,
-    category: Category | None,
-) -> list[sqlite3.Row]:
-    conditions = ["i.kind = 'found'", "i.owner_id = ?"]
-    values = [owner_id]
-    apply_catalog_filters(conditions, values, query, region, location_id, category)
+def public_lost_item(db: sqlite3.Connection, item_id: str) -> sqlite3.Row | None:
     return db.execute(
-        f"""
-        SELECT i.item_id, i.title, i.category, i.event_date, i.status, l.location_id, l.region, l.dong
+        """
+        SELECT i.item_id, i.title, i.category, i.event_date, i.status, i.owner_id,
+               i.description, l.location_id, l.region, l.dong, p.kind AS image_kind
         FROM items i JOIN locations l ON i.location_id = l.location_id
-        WHERE {' AND '.join(conditions)}
-        ORDER BY i.event_date DESC, i.item_id
+        LEFT JOIN lost_item_images p ON i.item_id = p.item_id
+        WHERE i.item_id = ? AND i.kind = 'lost' AND i.consent_to_publish = 1
         """,
-        values,
+        (item_id,),
+    ).fetchone()
+
+
+def found_catalog_items(
+    db: sqlite3.Connection, query: str, region: str | None, location_id: str | None, category: Category | None,
+    *, owner_id: str | None = None, include_references: bool = False, include_demo_thumbnails: bool = False,
+    require_clear_thumbnail: bool = False,
+    categories: tuple[Category, ...] = (), limit: int | None = None, offset: int = 0,
+    item_id: str | None = None,
+) -> list[sqlite3.Row]:
+    visibility = "i.found_summary_public = 1" if owner_id is None else "i.owner_id = ?"
+    values: list[str] = [] if owner_id is None else [owner_id]
+    demo_thumbnail = """i.owner_id IS NULL AND EXISTS (
+        SELECT 1 FROM demo_found_thumbnail_sources t JOIN item_photos p USING (item_id)
+        WHERE t.item_id = i.item_id
+    )""" if include_demo_thumbnails and owner_id is None else "0"
+    catalog = f"""
+        SELECT i.item_id, i.title, i.category, i.event_date, i.status, l.location_id, l.region, l.dong, i.owner_id,
+               i.found_summary_public = 1 AND i.owner_id IS NOT NULL AS contactable,
+               {demo_thumbnail} AS has_thumbnail
+        FROM items i JOIN locations l ON i.location_id = l.location_id
+        WHERE i.kind = 'found' AND {visibility}
+    """
+    if include_references and owner_id is None:
+        catalog += """
+            UNION ALL
+            SELECT item_id, title, category, event_date, 'reference',
+                   'reference-region:' || region, region, '동네 미상', NULL, 0, 1
+            FROM reference_found_items JOIN reference_found_photos USING (item_id)
+        """
+        if require_clear_thumbnail:
+            catalog += " WHERE clear_thumbnail = 1"
+    conditions: list[str] = []
+    apply_catalog_filters(conditions, values, query, region, location_id, category, location_alias="i")
+    if item_id is not None:
+        conditions.append("i.item_id = ?")
+        values.append(item_id)
+    if categories:
+        conditions.append(f"i.category IN ({', '.join('?' for _ in categories)})")
+        values.extend(categories)
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return db.execute(
+        f"SELECT i.* FROM ({catalog}) i {where} ORDER BY i.event_date DESC, i.item_id LIMIT ? OFFSET ?",
+        (*values, -1 if limit is None else limit, offset),
     ).fetchall()
 
 
 def apply_catalog_filters(
     conditions: list[str], values: list[str], query: str, region: str | None, location_id: str | None,
-    category: Category | None,
+    category: Category | None, *, location_alias: str = "l",
 ) -> None:
-    for column, value in [("l.region", region), ("i.location_id", location_id), ("i.category", category)]:
+    for column, value in [(f"{location_alias}.region", region), ("i.location_id", location_id), ("i.category", category)]:
         if value:
             conditions.append(f"{column} = ?")
             values.append(value)
 
-    searchable_text = """replace(normalize_catalog_text(
-        i.title || ' ' || category_label(i.category) || ' ' || l.region || ' ' || l.dong
+    searchable_text = f"""replace(normalize_catalog_text(
+        i.title || ' ' || category_label(i.category) || ' ' || {location_alias}.region || ' ' || {location_alias}.dong
     ), ' ', '')"""
     for word in dict.fromkeys(normalize_catalog_text(query).split()):
         conditions.append(f"instr({searchable_text}, ?) > 0")

@@ -46,7 +46,8 @@ def my_items(request: Request, db: DB) -> list[dict]:
     rows = db.execute(
         """
         SELECT i.item_id, i.kind, i.title, i.category, i.event_date, i.status, i.location_id,
-               i.features, i.consent_to_publish, l.region, l.dong,
+               i.features, i.description, l.region, l.dong,
+               CASE i.kind WHEN 'found' THEN i.found_summary_public ELSE i.consent_to_publish END AS consent_to_publish,
                (SELECT p.kind FROM lost_item_images p WHERE p.item_id = i.item_id AND i.kind = 'lost') AS image_kind,
                EXISTS (SELECT 1 FROM claims c WHERE c.approved_item_id = i.item_id AND c.status = 'approved') AS locked
         FROM items i JOIN locations l ON l.location_id = i.location_id
@@ -91,19 +92,22 @@ def edit_item(item_id: str, item: ItemEdit, request: Request, db: DB) -> dict[st
                 remove_pending_candidate(db, item_id)
             db.execute(
                 """
-                UPDATE items SET title = ?, category = ?, event_date = ?, location_id = ?, features = ?
+                UPDATE items SET title = ?, category = ?, event_date = ?, location_id = ?, features = ?,
+                                 found_summary_public = COALESCE(?, found_summary_public)
                 WHERE item_id = ?
                 """,
-                (item.title, item.category, item.event_date.isoformat(), item.location_id, item.features, item_id),
+                (item.title, item.category, item.event_date.isoformat(), item.location_id, item.features,
+                 item.consent_to_publish if "consent_to_publish" in item.model_fields_set else None, item_id),
             )
         else:
             db.execute(
                 """
-                UPDATE items SET title = ?, category = ?, event_date = ?, location_id = ?, status = ?, consent_to_publish = ?
+                UPDATE items SET title = ?, category = ?, event_date = ?, location_id = ?, status = ?,
+                                 consent_to_publish = ?, description = COALESCE(?, description)
                 WHERE item_id = ?
                 """,
                 (item.title, item.category, item.event_date.isoformat(), item.location_id, item.status,
-                 item.consent_to_publish, item_id),
+                 item.consent_to_publish, item.description if "description" in item.model_fields_set else None, item_id),
             )
     return {"ok": True}
 

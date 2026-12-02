@@ -1,13 +1,12 @@
 import { backendOrigin } from "@/lib/backend-origin";
-import type { LostItem } from "@/lib/find-you";
+import { foundPageSize, type FoundItem, type LostItem } from "@/lib/find-you";
 import { type CatalogView, LostExplorer } from "./lost-explorer";
 
 const seoulDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", dateStyle: "short" });
 
-async function loadLostItems(board: boolean): Promise<LostItem[] | null> {
+async function loadItems<T>(path: string): Promise<T[] | null> {
   try {
-    const search = board ? "?include_examples=false" : "";
-    const response = await fetch(`${backendOrigin()}/api/lost-items${search}`, {
+    const response = await fetch(`${backendOrigin()}/api/${path}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(3500),
     });
@@ -18,6 +17,10 @@ async function loadLostItems(board: boolean): Promise<LostItem[] | null> {
 }
 
 export async function PublicLostCatalog({ view = "all" }: { view?: CatalogView }) {
-  const initialItems = view === "found" ? [] : await loadLostItems(view === "lost");
-  return <LostExplorer key={view} initialItems={initialItems} date={seoulDate.format(new Date())} view={view} />;
+  const [initialItems, initialFoundItems] = await Promise.all([
+    view === "found" ? [] : loadItems<LostItem>(view === "lost" ? "lost-items?include_examples=false" : "lost-items"),
+    view === "lost" ? [] : loadItems<FoundItem>(`found-items?limit=${foundPageSize + 1}`),
+  ]);
+  return <LostExplorer key={view} initialItems={initialItems} initialFoundItems={initialFoundItems}
+    date={seoulDate.format(new Date())} view={view} />;
 }

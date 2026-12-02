@@ -1,0 +1,132 @@
+.page {
+  display: grid;
+  justify-items: start;
+  gap: .85rem;
+  max-width: 65rem;
+  padding-block: 1.6rem 3rem;
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  color: var(--teal-dark);
+  font-size: .86rem;
+  font-weight: 700;
+}
+
+.post {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  align-items: start;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 1.15rem;
+  background: white;
+}
+
+.visual {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--teal-soft);
+  color: var(--teal-dark);
+}
+
+.visual img {
+  object-fit: contain;
+}
+
+.content {
+  display: grid;
+  min-width: 0;
+  gap: 1.05rem;
+  padding: clamp(1rem, 3.3vw, 2.3rem);
+}
+
+.content h1 {
+  margin-top: .45rem;
+  font-size: clamp(1.52rem, 3vw, 2.25rem);
+  font-weight: 820;
+  line-height: 1.28;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  display: inline-flex;
+  border-radius: 2rem;
+  background: var(--teal-soft);
+  padding: .2rem .55rem;
+  color: var(--teal-dark);
+  font-size: .76rem;
+  font-weight: 750;
+}
+
+.meta {
+  display: grid;
+  gap: .55rem;
+  padding-top: .85rem;
+  border-top: 1px solid var(--line);
+}
+
+.meta div {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: .45rem;
+  font-size: .93rem;
+}
+
+.meta dt, .muted, .sources {
+  color: var(--ink-muted);
+}
+
+.description, .sources, .contact {
+  display: grid;
+  gap: .45rem;
+  padding-top: .8rem;
+  border-top: 1px solid var(--line);
+}
+
+.description h2 {
+  font-size: 1.08rem;
+  font-weight: 770;
+}
+
+.description p {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sources {
+  font-size: .82rem;
+}
+
+.sources summary {
+  display: list-item;
+  width: fit-content;
+  cursor: pointer;
+}
+
+.sources a {
+  color: var(--teal-dark);
+  text-decoration: underline;
+}
+
+.contact :global(.form-actions) {
+  justify-content: start;
+}
+
+.contact > a {
+  justify-self: start;
+}
+
+@media (max-width: 680px) {
+  .post {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

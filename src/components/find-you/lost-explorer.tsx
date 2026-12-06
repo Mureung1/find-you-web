@@ -3,13 +3,13 @@
 import { Camera, ChevronDown, FileText, House, LocateFixed, MapPin, MessageCircle, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { type FormEvent, type MouseEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useLocations } from "@/hooks/use-locations";
 import { useSession } from "@/hooks/use-session";
+import { suggestedItemKeywords } from "@/lib/catalog-keywords";
 import { ApiError, categories, type Category, type FoundItem, foundItemPath, foundPageSize, foundStatusLabels, foundThumbnailUrl, type LostItem, lostItemPath, lostItemPhoto, requestApi } from "@/lib/find-you";
 import { AccountLink } from "./account-link";
 import { NeighborhoodPicker, regionPrefix } from "./neighborhood-picker";
-import { PostChatButton } from "./post-chat-button";
 import { SiteBrand } from "./site-header";
 import styles from "./lost-explorer.module.css";
 
@@ -34,24 +34,14 @@ const views = {
 } as const;
 export type CatalogView = keyof typeof views;
 type CatalogItem = (LostItem & { kind?: "lost" }) | FoundItem;
-const desktopQuery = "(min-width: 761px)";
-
-function subscribeToDesktop(notify: () => void) {
-  const query = window.matchMedia(desktopQuery);
-  query.addEventListener("change", notify);
-  return () => query.removeEventListener("change", notify);
-}
-
-function desktopSnapshot() {
-  return window.matchMedia(desktopQuery).matches;
-}
-
 type SearchRequest = { filters: typeof defaults };
 type SearchResult<T> = { request?: SearchRequest; items: T[] | null };
 type CategoryGroup = (typeof categoryGroups)[number];
 type FoundSearchResult = SearchResult<FoundItem> & { category: CategoryGroup | null; page: number };
 type SearchPhoto = { file: File; preview: string };
-type ImageSearchResult = SearchResult<CatalogItem> & { photo: SearchPhoto; ownerId?: string; error?: string };
+type ImageSearchResult = SearchResult<CatalogItem> & {
+  photo: SearchPhoto; ownerId?: string; category: CategoryGroup | null; error?: string;
+};
 
 function MobileNavigation({ view, onHome }: { view: CatalogView; onHome: () => void }) {
   return (
@@ -75,6 +65,7 @@ function dateLabel(value: string, today: string) {
 }
 
 function ItemStatus({ item }: { item: CatalogItem }) {
+  if (item.status === "reference") return null;
   const status = item.kind === "found" ? foundStatusLabels[item.status]
     : item.status === "searching" ? "찾는 중" : "찾음 완료";
   return <span className={styles.status} data-state={item.status}>{status}</span>;
@@ -93,100 +84,28 @@ function ItemVisual({ item }: { item: CatalogItem }) {
   );
 }
 
-function ItemCard({ item, today, selected, onOpen }: {
-  item: CatalogItem;
-  today: string;
-  selected: boolean;
-  onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
-}) {
+function ItemCard({ item, today }: { item: CatalogItem; today: string }) {
   const { label: category } = categories[item.category];
-  const content = (
-    <>
-      <span className={styles.cardIcon} data-category={item.category}>
-        <ItemVisual item={item} />
-        <ItemStatus item={item} />
-      </span>
-      <span className={styles.cardContent}>
-        <span className={styles.cardTitle}>{item.title}</span>
-        <span className={styles.cardMeta}>
-          <span><MapPin size={13} aria-hidden />{item.status === "reference" ? item.location.region : item.location.dong}</span>
-          <span><time dateTime={item.event_date}>{dateLabel(item.event_date, today)}</time></span>
-        </span>
-        <span className={styles.cardCategory}>{category}</span>
-        {item.kind === "found" ? <span className={styles.referenceLabel}>습득글</span>
-          : item.image_kind === "illustration" && <span className={styles.referenceLabel}>참고 이미지</span>}
-      </span>
-    </>
-  );
+  const href = item.kind === "found" ? foundItemPath(item.item_id) : lostItemPath(item.item_id);
   return (
     <li id={item.item_id}>
-      {onOpen ? (
-        <button className={styles.card} type="button" onClick={onOpen} aria-haspopup="dialog" aria-expanded={selected}
-          aria-controls={selected ? "lost-details-panel" : undefined}>{content}</button>
-      ) : (
-        <Link className={styles.card} href={item.kind === "found" ? foundItemPath(item.item_id) : lostItemPath(item.item_id)}>
-          {content}
-        </Link>
-      )}
+      <Link className={styles.card} href={href}>
+        <span className={styles.cardIcon} data-category={item.category}>
+          <ItemVisual item={item} />
+          <ItemStatus item={item} />
+        </span>
+        <span className={styles.cardContent}>
+          <span className={styles.cardTitle}>{item.title}</span>
+          <span className={styles.cardMeta}>
+            <span><MapPin size={13} aria-hidden />{item.status === "reference" ? item.location.region : item.location.dong}</span>
+            <span><time dateTime={item.event_date}>{dateLabel(item.event_date, today)}</time></span>
+          </span>
+          <span className={styles.cardCategory}>{category}</span>
+          {item.kind === "found" ? <span className={styles.referenceLabel}>습득글</span>
+            : item.image_kind === "illustration" && <span className={styles.referenceLabel}>참고 이미지</span>}
+        </span>
+      </Link>
     </li>
-  );
-}
-
-function ItemDetail({ item, onClose }: { item: FoundItem; onClose: () => void }) {
-  const desktop = useSyncExternalStore(subscribeToDesktop, desktopSnapshot, () => false);
-  const desktopPanel = useRef<HTMLElement>(null);
-  const mobileDialog = useRef<HTMLDialogElement>(null);
-  const { label: category } = categories[item.category];
-
-  useEffect(() => {
-    if (desktop) {
-      desktopPanel.current?.focus({ preventScroll: true });
-    } else if (mobileDialog.current && !mobileDialog.current.open) {
-      mobileDialog.current.showModal();
-    }
-  }, [desktop, item.item_id]);
-
-  const content = (
-    <>
-      <div className={styles.detailBanner} data-category={item.category}>
-        <ItemVisual item={item} />
-        <button type="button" className={styles.detailClose} aria-label="상세보기 닫기" onClick={onClose}>
-          <X size={20} aria-hidden />
-        </button>
-      </div>
-      <div className={styles.detailBody}>
-        <ItemStatus item={item} />
-        <h2 id="lost-details-title">{item.title}</h2>
-        <dl>
-          <div><dt>물건 종류</dt><dd>{category}</dd></div>
-          <div><dt>동네</dt><dd>{item.location.region} {item.location.dong}</dd></div>
-          <div><dt>습득일</dt><dd><time dateTime={item.event_date}>{item.event_date}</time></dd></div>
-        </dl>
-        {item.status === "held" && <Link className={styles.manageItem} href="/match">특징으로 찾기</Link>}
-        {item.status === "reference" && <p>
-          현재 보관 상태를 확인할 수 없는 공개 자료입니다.{" "}
-          <a href="https://www.data.go.kr/data/15058696/openapi.do">경찰청 습득물정보</a>{" · "}
-          <a href="https://www.data.go.kr/data/15057670/openapi.do">포털기관 습득물정보</a>
-        </p>}
-        {item.chat_available && <div className={styles.detailContact}>
-          <PostChatButton itemId={item.item_id} kind="found" />
-        </div>}
-      </div>
-    </>
-  );
-
-  return desktop ? (
-    <section id="lost-details-panel" className={styles.detail} ref={desktopPanel} tabIndex={-1}
-      role="dialog" aria-labelledby="lost-details-title" onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}>
-      {content}
-    </section>
-  ) : (
-    <dialog id="lost-details-panel" className={styles.detail} ref={mobileDialog} aria-labelledby="lost-details-title"
-      onCancel={(event) => { event.preventDefault(); onClose(); }}>
-      {content}
-    </dialog>
   );
 }
 
@@ -196,7 +115,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   date: string;
   view: CatalogView;
 }) {
-  const [keyword, setKeyword] = useState("");
+  const [keywordDraft, setKeywordDraft] = useState("");
   const [category, setCategory] = useState<CategoryGroup | null>(null);
   const [request, setRequest] = useState<SearchRequest>();
   const [lostResult, setLostResult] = useState<SearchResult<LostItem>>();
@@ -205,9 +124,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   const [photo, setPhoto] = useState<SearchPhoto>();
   const [imageResult, setImageResult] = useState<ImageSearchResult>();
   const [photoValidation, setPhotoValidation] = useState("");
-  const [selected, setSelected] = useState<FoundItem>();
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
   const keywordInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const imageButton = useRef<HTMLButtonElement>(null);
@@ -215,6 +132,8 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   const { locations, loading: locationsLoading, error: locationsError, retry: retryLocations } = useLocations();
   const session = useSession();
   const ownerId = view === "lost" ? undefined : session?.user?.user_id;
+  const publicFoundPhotoSearch = session?.public_found_image_search_available === true;
+  const canSearchFoundPhotos = Boolean(ownerId || publicFoundPhotoSearch);
   const filters = request?.filters ?? defaults;
   const activeView = views[view];
 
@@ -251,39 +170,30 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   }, [category, foundPage, photo, request, view]);
 
   useEffect(() => {
-    if (!photo || (view === "found" && !ownerId)) return;
+    if (!photo || (view === "found" && !canSearchFoundPhotos)) return;
     const controller = new AbortController();
     const params = new URLSearchParams(Object.entries(request?.filters ?? defaults).filter(([, value]) => value));
     params.set("view", view);
+    category?.categories.forEach((value) => params.append("categories", value));
     requestApi<CatalogItem[]>(`catalog/image-search?${params}`, {
       method: "POST",
       headers: { "Content-Type": photo.file.type },
       body: photo.file,
       signal: controller.signal,
     }).then((items) => {
-      if (!controller.signal.aborted) setImageResult({ photo, ownerId, request, items });
+      if (!controller.signal.aborted) setImageResult({ photo, ownerId, request, category, items });
     }).catch((failure) => {
       if (controller.signal.aborted) return;
       const error = failure instanceof ApiError && failure.status < 500
         ? failure.message : "사진 검색에 실패했습니다.";
-      setImageResult({ photo, ownerId, request, items: null, error });
+      setImageResult({ photo, ownerId, request, category, items: null, error });
     });
     return () => controller.abort();
-  }, [ownerId, photo, request, view]);
+  }, [canSearchFoundPhotos, category, ownerId, photo, request, view]);
 
   useEffect(() => {
     if (photo) return () => URL.revokeObjectURL(photo.preview);
   }, [photo]);
-
-  const searchTerm = keyword.trim();
-  useEffect(() => {
-    if (searchTerm === filters.q) return;
-    const timer = window.setTimeout(() => {
-      setFoundPage(0);
-      setRequest((previous) => ({ filters: { ...(previous?.filters ?? defaults), q: searchTerm } }));
-    }, 280);
-    return () => window.clearTimeout(timer);
-  }, [searchTerm, filters.q]);
 
   const lostItems = view === "found" ? [] : !request ? initialItems
     : lostResult?.request === request ? lostResult.items : undefined;
@@ -292,13 +202,13 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
       ? foundResult.items : undefined;
   const nextFoundPage = (foundItems?.length ?? 0) > foundPageSize;
   const activeImageResult = photo && imageResult?.photo === photo && imageResult.request === request
-    && imageResult.ownerId === ownerId ? imageResult : undefined;
+    && imageResult.ownerId === ownerId && imageResult.category === category ? imageResult : undefined;
   const combined: CatalogItem[] = photo ? activeImageResult?.items ?? [] : [
     ...(foundPage === 0 ? lostItems ?? [] : []), ...(foundItems?.slice(0, foundPageSize) ?? []),
   ];
   if (!photo && foundItems?.length) combined.sort((left, right) => right.event_date.localeCompare(left.event_date));
   const items = category ? combined.filter((item) => category.categories.includes(item.category)) : combined;
-  const foundLoginRequired = Boolean(photo && view === "found" && session !== undefined && !ownerId);
+  const foundLoginRequired = Boolean(photo && view === "found" && session !== undefined && !canSearchFoundPhotos);
   const loadingItems = photo ? !activeImageResult && !foundLoginRequired
     : lostItems === undefined || foundItems === undefined;
   const searchFailed = photo ? activeImageResult?.items === null : lostItems === null || foundItems === null;
@@ -308,11 +218,10 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   const resultsSubject = [neighborhoodName, category?.label].filter(Boolean).join(" ");
   const resultsTitle = photo ? "사진 검색 결과"
     : filters.q ? `‘${filters.q}’ 검색 결과` : [resultsSubject, activeView.title].filter(Boolean).join(" ");
-  const suggestions = [...new Set([...(initialItems ?? []), ...(initialFoundItems ?? [])].map((item) => item.title))].slice(0, 8);
-  const showRail = Boolean(selected || (!photo && suggestions.length));
+  const suggestions = suggestedItemKeywords([...(initialItems ?? []), ...(initialFoundItems ?? [])].map((item) => item.title));
+  const showRail = !photo && suggestions.length > 0;
 
   function applySearch(query: string) {
-    setSelected(undefined);
     setFoundPage(0);
     setRequest({ filters: { ...filters, q: query } });
     results.current?.focus({ preventScroll: true });
@@ -321,7 +230,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    applySearch(searchTerm);
+    applySearch(keywordDraft.trim());
   }
 
   function searchByPhoto(file?: File) {
@@ -332,22 +241,20 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
     }
     setPhotoValidation("");
     setPhoto({ file, preview: URL.createObjectURL(file) });
-    applySearch(searchTerm);
+    applySearch(filters.q);
   }
 
   function removePhoto() {
     setPhoto(undefined);
     setImageResult(undefined);
     setPhotoValidation("");
-    setSelected(undefined);
     setRequest({ filters });
     imageButton.current?.focus();
   }
 
   function clearSearch(reload: boolean) {
-    setKeyword("");
+    setKeywordDraft("");
     setCategory(null);
-    setSelected(undefined);
     setFoundPage(0);
     setPhoto(undefined);
     setImageResult(undefined);
@@ -369,31 +276,23 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
 
   function changeNeighborhood(value: string) {
     const isRegion = value.startsWith(regionPrefix);
-    setSelected(undefined);
     setFoundPage(0);
     setRequest({ filters: {
-      q: searchTerm, region: isRegion ? value.slice(regionPrefix.length) : "", location_id: isRegion ? "" : value,
+      ...filters,
+      region: isRegion ? value.slice(regionPrefix.length) : "",
+      location_id: isRegion ? "" : value,
     } });
   }
 
   function changeCategory(group: CategoryGroup | null) {
     setCategory(group);
-    setSelected(undefined);
     setFoundPage(0);
   }
 
   function changeFoundPage(page: number) {
-    setSelected(undefined);
     setFoundPage(page);
     results.current?.focus({ preventScroll: true });
     results.current?.scrollIntoView({ block: "start" });
-  }
-
-  function closeDetails() {
-    setSelected(undefined);
-    requestAnimationFrame(() => {
-      (opener.current?.isConnected ? opener.current : results.current)?.focus({ preventScroll: true });
-    });
   }
 
   return (
@@ -403,15 +302,12 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
           <SiteBrand className={styles.homeBrand} onHome={goHome} />
           <form className={styles.search} role="search" aria-label={activeView.title} onSubmit={search}>
             <label className="sr-only" htmlFor="keyword">{activeView.title} 검색어</label>
-            <input ref={keywordInput} id="keyword" name="q" type="search" value={keyword} maxLength={100}
-              enterKeyHint="search" placeholder="물건·동네 검색" onChange={(event) => {
-                setKeyword(event.currentTarget.value);
-                setSelected(undefined);
-              }} />
+            <input ref={keywordInput} id="keyword" name="q" type="search" value={keywordDraft} maxLength={100}
+              enterKeyHint="search" placeholder="물건·동네 검색" onChange={(event) => setKeywordDraft(event.currentTarget.value)} />
             <button type="submit" aria-label="검색"><Search size={20} aria-hidden /></button>
             <button type="button" ref={imageButton} className={styles.imageSearchButton}
-              aria-label="사진으로 검색" title={view === "found" ? "내 습득글 사진으로 검색" : "사진으로 검색"}
-              disabled={view === "found" && !ownerId}
+              aria-label="사진으로 검색" title={view === "found" && !publicFoundPhotoSearch ? "내 습득글 사진으로 검색" : "사진으로 검색"}
+              disabled={view === "found" && !canSearchFoundPhotos}
               onClick={() => imageInput.current?.click()}><Camera size={19} aria-hidden /></button>
             <input ref={imageInput} type="file" hidden accept="image/jpeg,image/png,image/webp"
               aria-label="검색할 사진 선택" onChange={(event) => {
@@ -449,7 +345,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
           {photo && <div className={styles.imageSearchSummary}>
             <Image src={photo.preview} alt="검색에 사용한 사진" width={42} height={42} unoptimized />
             <div>
-              <strong>{view === "found" ? "내 습득글 사진 유사도순" : "유사한 사진순"}</strong>
+              <strong>{view === "found" && !publicFoundPhotoSearch ? "내 습득글 사진 유사도순" : "유사한 사진순"}</strong>
               <span title={photo.file.name}>{photo.file.name}</span>
             </div>
             <button type="button" onClick={removePhoto} aria-label="검색 사진 제거"><X size={17} aria-hidden /></button>
@@ -468,7 +364,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
               </div>
             </div>
             <div className={styles.resultsTools}>
-              {(hasFilters || keyword) && <button type="button" onClick={reset}>초기화</button>}
+              {hasFilters && <button type="button" onClick={reset}>초기화</button>}
               <span role="status">{!foundLoginRequired && (!loadingItems || items.length > 0) && (
                 !photo && (nextFoundPage || foundPage > 0) ? `${items.length}건 표시` : `총 ${items.length}건`
               )}</span>
@@ -510,11 +406,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
               {items.length > 0 && (
                 <ul className={styles.cards} role="list">
                   {items.map((item) => (
-                    <ItemCard key={item.item_id} item={item} today={date} selected={selected?.item_id === item.item_id}
-                      onOpen={view === "found" && item.kind === "found" ? (event) => {
-                        opener.current = event.currentTarget;
-                        setSelected(item);
-                      } : undefined} />
+                    <ItemCard key={item.item_id} item={item} today={date} />
                   ))}
                 </ul>
               )}
@@ -529,21 +421,17 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
               )}
             </div>
             {showRail && (
-              <div className={styles.rail} data-selected={Boolean(selected) || undefined}>
-                {selected ? <ItemDetail item={selected} onClose={closeDetails} /> : (
-                  <aside className={styles.suggestions} aria-labelledby="suggestions-heading">
-                    <h2 id="suggestions-heading"><Search size={20} aria-hidden />추천 검색어</h2>
-                    <div className={styles.chips}>
-                      {suggestions.map((title) => (
-                        <button type="button" key={title} aria-pressed={filters.q === title} onClick={() => {
-                          setKeyword(title);
-                          applySearch(title);
-                        }}>{title}</button>
-                      ))}
-                    </div>
-                  </aside>
-                )}
-              </div>
+              <aside className={`${styles.rail} ${styles.suggestions}`} aria-labelledby="suggestions-heading">
+                <h2 id="suggestions-heading"><Search size={20} aria-hidden />추천 검색어</h2>
+                <div className={styles.chips}>
+                  {suggestions.map((keyword) => (
+                    <button type="button" key={keyword} aria-pressed={filters.q === keyword} onClick={() => {
+                      setKeywordDraft(keyword);
+                      applySearch(keyword);
+                    }}>{keyword}</button>
+                  ))}
+                </div>
+              </aside>
             )}
           </div>
         </section>

@@ -1,10 +1,11 @@
 "use client";
 
-import { ArrowLeft, MessageCircle, Send } from "lucide-react";
+import { ArrowLeft, MessageCircle } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "@/hooks/use-session";
 import { ApiError, foundItemPath, lostItemPath, postApi, requestApi } from "@/lib/find-you";
+import { ChatComposer } from "./chat-composer";
 import styles from "./chat-panel.module.css";
 
 type ChatSummary = {
@@ -111,14 +112,11 @@ export function ChatRoom({ chatId }: { chatId: string }) {
   const session = useSession();
   const path = `chats/${encodeURIComponent(chatId)}`;
   const [history, setHistory] = useState<History>();
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [actionError, setActionError] = useState("");
   const cursor = useRef<number | null>(null);
   const summaryRevision = useRef(0);
-  const failedMessage = useRef<{ body: string; client_id: string } | null>(null);
   const feed = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const load = useCallback(async (signal: AbortSignal) => {
@@ -139,27 +137,6 @@ export function ChatRoom({ chatId }: { chatId: string }) {
   useEffect(() => {
     if (feed.current && follow.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [lastMessageId]);
-
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const body = draft.trim();
-    if (!body || sending || !history?.chat.can_send) return;
-    const payload = failedMessage.current?.body === body ? failedMessage.current : { body, client_id: crypto.randomUUID() };
-    failedMessage.current = payload;
-    setSending(true);
-    setActionError("");
-    try {
-      const message = await postApi<Message>(path + "/messages", payload);
-      failedMessage.current = null;
-      follow.current = true;
-      setDraft("");
-      setHistory((current) => current && { ...current, messages: mergeMessages(current.messages, [message]) });
-    } catch (failure) {
-      setActionError(failure instanceof Error ? failure.message : "메시지를 보내지 못했어요.");
-    } finally {
-      setSending(false);
-    }
-  }
 
   async function older() {
     const first = history?.messages[0];
@@ -247,14 +224,12 @@ export function ChatRoom({ chatId }: { chatId: string }) {
                 </ul>
               </div>
               {(error || actionError) && <p className={styles.notice} role="alert">{actionError || error?.message}</p>}
-              {chat.can_send ? <form className={styles.composer} onSubmit={send} aria-busy={sending}>
-                <label className="sr-only" htmlFor="chat-message">메시지</label>
-                <textarea id="chat-message" placeholder="메시지를 입력하세요." rows={2} maxLength={1000}
-                  value={draft} onChange={(event) => setDraft(event.target.value)} disabled={sending} />
-                <button className="primary-button" type="submit" disabled={sending || !draft.trim()}>
-                  <Send size={17} aria-hidden />보내기
-                </button>
-              </form> : <p className={styles.notice}>게시글이 삭제되어 이전 대화만 볼 수 있어요.</p>}
+              {chat.can_send ? <ChatComposer send={async (payload) => {
+                setActionError("");
+                const message = await postApi<Message>(path + "/messages", payload);
+                follow.current = true;
+                setHistory((current) => current && { ...current, messages: mergeMessages(current.messages, [message]) });
+              }} /> : <p className={styles.notice}>게시글이 삭제되어 이전 대화만 볼 수 있어요.</p>}
             </>}
       </section>
     </main>

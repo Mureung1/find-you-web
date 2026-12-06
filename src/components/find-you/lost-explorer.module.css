@@ -188,28 +188,25 @@
   font-weight: 650;
 }
 
-.shortcuts a, .manageItem {
+.shortcuts a {
   display: inline-flex;
   align-items: center;
   gap: .35rem;
 }
 
-.shortcuts a:hover, .manageItem:hover {
+.shortcuts a:hover {
   color: var(--teal-dark);
   text-decoration: underline;
   text-underline-offset: .17em;
 }
 
-.manageItem {
-  margin-top: .8rem;
-  color: var(--teal-dark);
-  font-size: .82rem;
-  font-weight: 700;
-}
-
 .results {
   min-width: 0;
   scroll-margin-top: 5rem;
+}
+
+.results:focus {
+  outline: none;
 }
 
 .pagination {
@@ -227,7 +224,7 @@
   gap: .65rem;
 }
 
-.resultsHeading h1, .detailBody h2 {
+.resultsHeading h1 {
   font-size: 1.55rem;
   font-weight: 800;
   line-height: 1.38;
@@ -373,11 +370,6 @@
   min-width: 0;
 }
 
-.rail[data-selected] {
-  position: sticky;
-  top: 5.25rem;
-}
-
 .suggestions, .cards, .resultMessage {
   border: 1px solid var(--surface-border);
   border-radius: 1rem;
@@ -425,12 +417,7 @@
   text-align: start;
 }
 
-.card[aria-expanded="true"] .cardIcon {
-  outline: 2px solid var(--primary);
-  outline-offset: -2px;
-}
-
-.cardIcon, .detailBanner {
+.cardIcon {
   --tile-color: #e2f1e8;
   --tile-ink: #326c58;
   position: relative;
@@ -440,27 +427,27 @@
   color: var(--tile-ink);
 }
 
-:is(.cardIcon, .detailBanner)[data-category="electronics"] {
+.cardIcon[data-category="electronics"] {
   --tile-color: #dfebf7;
   --tile-ink: #39638a;
 }
 
-:is(.cardIcon, .detailBanner)[data-category="card"] {
+.cardIcon[data-category="card"] {
   --tile-color: #e7edf8;
   --tile-ink: #4d648c;
 }
 
-:is(.cardIcon, .detailBanner)[data-category="wallet"] {
+.cardIcon[data-category="wallet"] {
   --tile-color: #f5eadd;
   --tile-ink: #845733;
 }
 
-:is(.cardIcon, .detailBanner)[data-category="bag"] {
+.cardIcon[data-category="bag"] {
   --tile-color: #f6eee1;
   --tile-ink: #8d623b;
 }
 
-:is(.cardIcon, .detailBanner)[data-category="clothing"] {
+.cardIcon[data-category="clothing"] {
   --tile-color: #eee8f5;
   --tile-ink: #6b557f;
 }
@@ -565,89 +552,6 @@
   text-align: center;
 }
 
-.detail {
-  overflow: hidden;
-  border: 1px solid var(--surface-border);
-  border-radius: .95rem;
-  background: white;
-  color: var(--foreground);
-}
-
-.detail:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
-
-.detailBanner {
-  min-height: 10rem;
-}
-
-.detailBanner:has(.postPhoto) {
-  aspect-ratio: 1;
-  min-height: 0;
-}
-
-.detailClose {
-  position: absolute;
-  inset: .65rem .65rem auto auto;
-  display: grid;
-  width: 2.35rem;
-  height: 2.35rem;
-  place-items: center;
-  border: 1px solid var(--surface-border);
-  border-radius: 50%;
-  background: white;
-}
-
-.detailClose:hover {
-  background: var(--teal-soft);
-}
-
-.detailBody {
-  padding: .95rem;
-}
-
-.detailBody h2 {
-  margin-top: .45rem;
-  font-size: 1.19rem;
-}
-
-.detailBody dl {
-  display: grid;
-  gap: .48rem;
-  margin-top: .95rem;
-  border-top: 1px solid var(--surface-border);
-  padding-top: .8rem;
-  font-size: .85rem;
-}
-
-.detailBody dl div {
-  display: grid;
-  grid-template-columns: 4.3rem minmax(0, 1fr);
-  gap: .42rem;
-}
-
-.detailBody dt {
-  color: var(--ink-muted);
-  font-weight: 650;
-}
-
-.detailBody dd {
-  overflow-wrap: anywhere;
-}
-
-.detailContact {
-  display: grid;
-  gap: .45rem;
-  margin-top: .85rem;
-  border-top: 1px solid var(--surface-border);
-  padding-top: .85rem;
-}
-
-.detailContact :global(.form-actions) {
-  justify-content: start;
-}
-
 .bottomNav {
   display: none;
 }
@@ -686,46 +590,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .rail[data-selected] {
-    position: static;
-  }
-
   .cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: .85rem .55rem;
     padding: .6rem;
-  }
-
-  .detail {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    max-width: none;
-    height: 100%;
-    max-height: none;
-    margin: 0;
-    overflow: auto;
-    border: 0;
-    border-radius: 0;
-  }
-
-  .detailBanner {
-    min-height: clamp(9rem, 30vh, 15rem);
-  }
-
-  .detailClose {
-    width: 2.75rem;
-    height: 2.75rem;
-  }
-
-  .detailBody {
-    width: min(100%, 34rem);
-    margin-inline: auto;
-    padding: 1.1rem;
-  }
-
-  .detailBody h2 {
-    font-size: 1.45rem;
   }
 
   .bottomNav {

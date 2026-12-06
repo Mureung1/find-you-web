@@ -4,11 +4,14 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from itertools import batched
+from math import sumprod
 from pathlib import Path
 from sqlite3 import Connection, Row
+from struct import Struct
 
 from PIL import Image, ImageOps
 
+from .images import public_data_thumbnail
 from .photo_description import PhotoDescriber
 from .seed import DEMO_LOST_POSTS
 
@@ -16,6 +19,9 @@ from .seed import DEMO_LOST_POSTS
 DEMO_PHOTOS = Path(__file__).resolve().parent.parent / "public" / "images" / "lost-items"
 PHOTO_BATCH_SIZE = 8
 SIGNATURE_CACHE_SIZE = 1024
+REFERENCE_SEARCH_LIMIT = 48
+REFERENCE_SIGNATURE = Struct("<64H300s512f")
+REFERENCE_SIGNATURE_VERSION = "1"
 
 
 @dataclass(frozen=True)
@@ -23,6 +29,16 @@ class PhotoSignature:
     colors: tuple[int, ...]
     pixels: bytes
     embedding: list[float] | None
+
+    def to_bytes(self) -> bytes:
+        if self.embedding is None:
+            raise ValueError("Reference photo signature has no OpenCLIP embedding")
+        return REFERENCE_SIGNATURE.pack(*self.colors, self.pixels, *self.embedding)
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "PhotoSignature":
+        values = REFERENCE_SIGNATURE.unpack(data)
+        return cls(values[:64], values[64], list(values[65:]))
 
 
 def _signature(photo: bytes, embedding: list[float] | None) -> PhotoSignature:
@@ -43,7 +59,7 @@ def similarity(left: PhotoSignature, right: PhotoSignature) -> float:
     appearance = 1 - (0.6 * color_distance + 0.4 * structure_distance)
     if left.embedding is None or right.embedding is None:
         return appearance
-    semantic = sum(a * b for a, b in zip(left.embedding, right.embedding, strict=True))
+    semantic = sumprod(left.embedding, right.embedding)
     return 0.92 * semantic + 0.08 * appearance
 
 
@@ -52,27 +68,59 @@ class ImageRanker:
         self.describer = describer
         self.signatures: OrderedDict[bytes, PhotoSignature] = OrderedDict()
 
-    def _signatures(self, photos: list[bytes]) -> list[PhotoSignature]:
+    @property
+    def reference_model_key(self) -> str | None:
+        if self.describer is None:
+            return None
+        return f"{REFERENCE_SIGNATURE_VERSION}:{self.describer.model_key}"
+
+    def signatures_for(self, photos: list[bytes]) -> list[PhotoSignature]:
         vectors = self.describer.image_vectors(photos) if self.describer else [None] * len(photos)
         return [_signature(photo, vector) for photo, vector in zip(photos, vectors, strict=True)]
 
-    def rank(self, photo: bytes, candidates: Iterable[tuple[str, bytes]]) -> list[str]:
-        query, = self._signatures([photo])
+    def rank(
+        self, photo: bytes, candidates: Iterable[tuple[str, bytes | PhotoSignature]], *, limit: int | None = None,
+    ) -> list[str]:
+        query, = self.signatures_for([photo])
         scores: dict[str, float] = {}
         for batch in batched(candidates, PHOTO_BATCH_SIZE):
-            keys = [sha256(image).digest() for _, image in batch]
-            missing = {key: image for key, (_, image) in zip(keys, batch, strict=True) if key not in self.signatures}
+            images = []
+            for item_id, candidate in batch:
+                if isinstance(candidate, PhotoSignature):
+                    scores[item_id] = similarity(query, candidate)
+                else:
+                    images.append((item_id, candidate, sha256(candidate).digest()))
+            missing = {key: image for _, image, key in images if key not in self.signatures}
             if missing:
-                fresh = self._signatures(list(missing.values()))
+                fresh = self.signatures_for(list(missing.values()))
                 self.signatures.update(zip(missing, fresh, strict=True))
-            for (item_id, _), key in zip(batch, keys, strict=True):
+            for item_id, _, key in images:
                 score = similarity(query, self.signatures[key])
                 if item_id not in scores or score > scores[item_id]:
                     scores[item_id] = score
                 self.signatures.move_to_end(key)
             while len(self.signatures) > SIGNATURE_CACHE_SIZE:
                 self.signatures.popitem(last=False)
-        return sorted(scores, key=lambda item_id: (-scores[item_id], item_id))
+        return sorted(scores, key=lambda item_id: (-scores[item_id], item_id))[:limit]
+
+
+def reference_catalog_photos(
+    db: Connection, items: list[Row], model_key: str | None,
+) -> Iterable[tuple[str, bytes | PhotoSignature]]:
+    for ids in batched((item["item_id"] for item in items), 500):
+        placeholders = ", ".join("?" for _ in ids)
+        rows = db.execute(
+            f"""
+            SELECT p.item_id, s.signature, CASE WHEN s.signature IS NULL THEN p.content END AS content
+            FROM reference_found_photos p
+            LEFT JOIN reference_photo_signatures s ON s.item_id = p.item_id AND (? IS NULL OR s.model_key = ?)
+            WHERE p.clear_thumbnail = 1 AND p.item_id IN ({placeholders})
+            """,
+            (model_key, model_key, *ids),
+        )
+        for row in rows:
+            signal = row["signature"]
+            yield row["item_id"], PhotoSignature.from_bytes(signal) if signal else public_data_thumbnail(row["content"])
 
 
 def catalog_photos(

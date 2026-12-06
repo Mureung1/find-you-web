@@ -5,21 +5,29 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useSession } from "@/hooks/use-session";
-import { ApiError, foundItemPath, lostItemPath, postApi } from "@/lib/find-you";
+import { ApiError, foundItemPath, lostItemPath, postApi, requestApi } from "@/lib/find-you";
+import { ChatComposer } from "./chat-composer";
 
 export function PostChatButton({ itemId, kind, isAuthor }: { itemId: string; kind: "lost" | "found"; isAuthor?: boolean }) {
   const router = useRouter();
   const session = useSession();
   const [pending, setPending] = useState(false);
+  const [composing, setComposing] = useState(false);
   const [error, setError] = useState("");
+  const path = `${kind}-items/${encodeURIComponent(itemId)}/chat`;
 
   async function openChat() {
     if (pending) return;
     setPending(true);
     setError("");
     try {
-      const { chat_id } = await postApi<{ chat_id: string }>(`${kind}-items/${encodeURIComponent(itemId)}/chat`, {});
-      router.push(`/chat/${encodeURIComponent(chat_id)}`);
+      const { chat_id } = await requestApi<{ chat_id: string | null }>(path);
+      if (chat_id) {
+        router.push(`/chat/${encodeURIComponent(chat_id)}`);
+        return;
+      }
+      setComposing(true);
+      setPending(false);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
         router.push("/chat");
@@ -33,19 +41,23 @@ export function PostChatButton({ itemId, kind, isAuthor }: { itemId: string; kin
   if (session === undefined) return <p role="status">로그인 상태를 확인하고 있어요.</p>;
   const post = kind === "found" ? foundItemPath(itemId) : lostItemPath(itemId);
   if (!session?.user) return <Link className="primary-button" href={`/login?post=${encodeURIComponent(post)}`}>
-    <MessageCircle size={18} aria-hidden />로그인하고 채팅하기
+    <MessageCircle size={18} aria-hidden />채팅하기
   </Link>;
   if (isAuthor) return <Link className="primary-button" href="/chat">
-    <MessageCircle size={18} aria-hidden />내 채팅에서 답장하기
+    <MessageCircle size={18} aria-hidden />채팅하기
   </Link>;
+  if (composing) return <ChatComposer inline send={async (payload) => {
+    const { chat_id } = await postApi<{ chat_id: string }>(path, payload);
+    setComposing(false);
+    router.push(`/chat/${encodeURIComponent(chat_id)}`);
+  }} />;
 
   return (
     <>
       <div className="form-actions">
         <button type="button" className="primary-button" onClick={() => void openChat()} disabled={pending}>
-          <MessageCircle size={18} aria-hidden />{pending ? "채팅 여는 중…" : "작성자에게 1:1 채팅하기"}
+          <MessageCircle size={18} aria-hidden />{pending ? "채팅 여는 중…" : "채팅하기"}
         </button>
-        <Link className="secondary-button" href="/chat">내 채팅</Link>
       </div>
       {error && <p className="input-error" role="alert">{error}</p>}
     </>

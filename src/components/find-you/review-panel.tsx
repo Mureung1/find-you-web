@@ -35,7 +35,7 @@ function ReviewCard({ claim, onDecision }: { claim: ReviewClaim; onDecision: (me
   return (
     <li className={["form-panel", styles.panel].join(" ")}>
       <h3>{claim.claimant} · {claimLabels[claim.status]}</h3>
-      <p className={styles.meta}>{claim.region} {claim.dong} · {categories[claim.category].label}</p>
+      <p className={styles.meta}>{claim.region}{claim.dong && ` ${claim.dong}`} · {categories[claim.category].label}</p>
       <div className={styles.details}>
         <p><strong>검색 특징</strong> {claim.features}</p>
         <p><strong>소유 확인 설명</strong> {claim.proof}</p>

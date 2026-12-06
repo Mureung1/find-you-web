@@ -1,8 +1,8 @@
 from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 
 class Category(StrEnum):
@@ -52,9 +52,16 @@ class Coordinates(BaseModel):
 class CandidateQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    location_id: LocationID
+    location_id: LocationID | None = None
+    region: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)] | None = None
     category: Category
     features: Features
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> Self:
+        if (self.location_id is None) == (self.region is None):
+            raise ValueError("동네 또는 지역 중 한 가지를 선택해 주세요.")
+        return self
 
 
 class CandidateResult(BaseModel):

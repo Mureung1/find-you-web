@@ -50,10 +50,6 @@ $env:FIND_YOU_GOOGLE_CLIENT_ID = '발급받은 웹용 Client ID'
 
 [로컬 로그인 페이지](http://localhost:3000/login)에서 확인합니다. 배포할 때는 `FIND_YOU_AUTH_ORIGIN`에 Google Cloud에 등록한 HTTPS 사이트 원본을 지정하고 해당 사이트의 `/api/auth/google` 리디렉션 URI를 등록합니다. Client ID를 설정하면 분실물과 습득물 등록에는 로그인이 필요하며, 서버는 작성자 ID를 내부에 저장합니다. Client ID를 생략하면 기존 가상 데이터 데모 방식으로 실행됩니다.
 
-## 로컬에서 1:1 채팅 시험하기
-
-Google 로그인 설정이 없는 환경에서는 `$env:FIND_YOU_CHAT_PREVIEW = '1'`을 지정하고 FastAPI를 `127.0.0.1`에 바인딩해 시작합니다. [미리보기 로그인](http://127.0.0.1:3000/login)에서 예시 작성자나 예시 문의자로 로그인할 수 있습니다. 두 브라우저 세션에서 공개 게시글 상세의 채팅 버튼을 눌러 메시지를 보내고, 작성자의 채팅 목록에서 답장할 수 있습니다. 운영 환경은 등록된 Google 계정을 사용합니다.
-
 ## 등록 사진으로 설명 만들기
 
 분실물·습득물 등록에서 사진 한 장을 고르면 물건 종류와 이름이 자동 입력되고 눈에 보이는 특징의 한국어 설명이 표시됩니다. 분실물은 사진의 EXIF에 원본 촬영일이 있으면 분실일에 넣습니다. 실제 분실일이 다르거나 촬영일이 없으면 직접 입력합니다. 습득물은 설명을 비공개 식별 특징에도 추가할 수 있습니다. 분석용 사진은 서버 메모리에서 처리합니다.
@@ -65,6 +61,12 @@ Google 로그인 설정이 없는 환경에서는 `$env:FIND_YOU_CHAT_PREVIEW = 
 & .\.venv\Scripts\python.exe -m pip install 'open-clip-torch==3.3.0'
 $env:FIND_YOU_PHOTO_MODEL_PATH = (Resolve-Path 'temp/team-photo-model').Path
 & .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+공개 습득물 썸네일을 대량으로 등록한 뒤에는 API와 같은 SQLite 파일과 모델로 사진 검색 인덱스를 만들어 두세요. 이미지 검색에서 색과 구도에 더해 OpenCLIP 이미지 벡터를 사용합니다.
+
+```powershell
+& .\.venv\Scripts\python.exe -m backend.index_public_photos --db backend/data/find-you.sqlite3 --model temp/team-photo-model
 ```
 
 ## 가상 데이터로 확인

@@ -48,10 +48,9 @@ export interface FoundItem extends Pick<LostItem, "item_id" | "title" | "categor
   is_author?: true;
 }
 
-export const foundStatusLabels: Record<FoundItem["status"], string> = {
+export const foundStatusLabels: Record<Exclude<FoundItem["status"], "reference">, string> = {
   held: "보관 중",
   returned: "반환 완료",
-  reference: "공공데이터",
 };
 
 export function foundThumbnailUrl(itemId: string): string {

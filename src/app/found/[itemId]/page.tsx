@@ -37,7 +37,7 @@ export default async function FoundPostPage({ params }: { params: Promise<{ item
         </figure>
         <div className={styles.content}>
           <div>
-            <span className={styles.status}>{foundStatusLabels[item.status]}</span>
+            {item.status !== "reference" && <span className={styles.status}>{foundStatusLabels[item.status]}</span>}
             <h1>{item.title}</h1>
           </div>
           <dl className={styles.meta}>
@@ -45,11 +45,6 @@ export default async function FoundPostPage({ params }: { params: Promise<{ item
             <div><dt>습득 동네</dt><dd>{item.location.region} {item.location.dong}</dd></div>
             <div><dt>습득일</dt><dd><time dateTime={item.event_date}>{item.event_date}</time></dd></div>
           </dl>
-          {item.status === "reference" && <div className={styles.sources}>
-            <p>현재 보관 상태를 확인할 수 없는 공개 자료입니다.</p>
-            <a href="https://www.data.go.kr/data/15058696/openapi.do">경찰청 습득물정보</a>
-            <a href="https://www.data.go.kr/data/15057670/openapi.do">포털기관 습득물정보</a>
-          </div>}
           {(item.status === "held" || item.chat_available || item.is_author) && <div className={styles.contact}>
             {item.status === "held" && <Link className="secondary-button" href="/match">특징으로 찾기</Link>}
             {(item.chat_available || item.is_author) && <PostChatButton itemId={item.item_id} kind="found" isAuthor={item.is_author} />}

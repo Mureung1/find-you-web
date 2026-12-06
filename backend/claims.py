@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from . import auth, matching
 from .db import normalize_text
-from .dependencies import DB, require_location, write_transaction
+from .dependencies import DB, require_candidate_scope, write_transaction
 from .models import CandidateQuery
 
 
@@ -55,7 +55,7 @@ def remove_pending_candidate(db: Connection, item_id: str) -> None:
 @router.post("", status_code=201)
 def request_claim(data: ClaimRequest, request: Request, db: DB) -> dict[str, str]:
     actor = auth.require_user(request, db, write=True)["user_id"]
-    require_location(db, data.location_id)
+    require_candidate_scope(db, data)
     eligible = matching.eligible_items(db, data)
     matches = matching.rank_items(eligible, data.features, encoder=request.app.state.text_encoder)
     initial = {item["item_id"]: item for item in eligible}
@@ -63,10 +63,10 @@ def request_claim(data: ClaimRequest, request: Request, db: DB) -> dict[str, str
         existing = db.execute(
             """
             SELECT claim_id FROM claims
-            WHERE claimant_id = ? AND location_id = ? AND category = ?
+            WHERE claimant_id = ? AND location_id IS ? AND region IS ? AND category = ?
               AND normalize_text(features) = ? AND status IN ('pending', 'approved')
             """,
-            (actor, data.location_id, data.category, normalize_text(data.features)),
+            (actor, data.location_id, data.region, data.category, normalize_text(data.features)),
         ).fetchone()
         if existing:
             return {"claim_id": existing["claim_id"]}
@@ -79,10 +79,10 @@ def request_claim(data: ClaimRequest, request: Request, db: DB) -> dict[str, str
         claim_id = str(uuid4())
         db.execute(
             """
-            INSERT INTO claims (claim_id, claimant_id, location_id, category, features, proof, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO claims (claim_id, claimant_id, location_id, region, category, features, proof, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (claim_id, actor, data.location_id, data.category, data.features, data.proof, datetime.now(UTC).isoformat()),
+            (claim_id, actor, data.location_id, data.region, data.category, data.features, data.proof, datetime.now(UTC).isoformat()),
         )
         db.executemany(
             "INSERT INTO claim_candidates (claim_id, item_id) VALUES (?, ?)",
@@ -97,8 +97,8 @@ def my_claims(request: Request, db: DB) -> list[dict]:
     rows = db.execute(
         """
         SELECT c.claim_id, c.category, c.features, c.proof, c.status, c.created_at, c.reply,
-               l.region, l.dong
-        FROM claims c JOIN locations l ON l.location_id = c.location_id
+               COALESCE(c.region, l.region) AS region, l.dong
+        FROM claims c LEFT JOIN locations l ON l.location_id = c.location_id
         WHERE c.claimant_id = ?
         ORDER BY c.created_at DESC
         """,
@@ -113,8 +113,8 @@ def review_queue(request: Request, db: DB) -> list[dict]:
     rows = db.execute(
         """
         SELECT c.claim_id, c.category, c.features, c.proof, c.status, c.created_at, c.reply,
-               c.approved_item_id, u.display_name AS claimant, l.region, l.dong
-        FROM claims c JOIN users u ON u.user_id = c.claimant_id JOIN locations l ON l.location_id = c.location_id
+               c.approved_item_id, u.display_name AS claimant, COALESCE(c.region, l.region) AS region, l.dong
+        FROM claims c JOIN users u ON u.user_id = c.claimant_id LEFT JOIN locations l ON l.location_id = c.location_id
         WHERE c.status IN ('pending', 'approved')
         ORDER BY c.created_at
         """

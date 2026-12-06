@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import file_digest
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -145,6 +146,11 @@ class PhotoDescriber:
         for filename in ("open_clip_config.json", "open_clip_model.safetensors"):
             if not (model_dir / filename).is_file():
                 raise ValueError(f"FIND_YOU_PHOTO_MODEL_PATH is missing {filename}")
+
+        with (model_dir / "open_clip_model.safetensors").open("rb") as weights:
+            fingerprint = file_digest(weights, "sha256")
+        fingerprint.update((model_dir / "open_clip_config.json").read_bytes())
+        self.model_key = fingerprint.hexdigest()
 
         import open_clip
         import torch

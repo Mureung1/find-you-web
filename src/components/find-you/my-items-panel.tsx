@@ -245,7 +245,7 @@ export function MyItemsPanel() {
           <ul className={styles.list}>{current.claims.map((claim) => (
             <li key={claim.claim_id} className={["form-panel", styles.panel].join(" ")}>
               <h3>{claimLabels[claim.status]}</h3>
-              <p className={styles.meta}>{claim.region} {claim.dong} · {categories[claim.category].label}</p>
+              <p className={styles.meta}>{claim.region}{claim.dong && ` ${claim.dong}`} · {categories[claim.category].label}</p>
               <div className={styles.details}><p>{claim.features}</p>{claim.reply && <p><strong>담당자 안내</strong> {claim.reply}</p>}</div>
             </li>
           ))}</ul>

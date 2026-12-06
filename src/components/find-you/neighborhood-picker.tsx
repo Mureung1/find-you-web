@@ -19,6 +19,7 @@ type Props = {
   onEdit?: () => void;
   placeholder: string;
   includeRegions?: boolean;
+  includeParentRegions?: boolean;
   required?: boolean;
   disabled?: boolean;
 };
@@ -29,7 +30,7 @@ function option(value: string, label: string): Option {
 }
 
 export function NeighborhoodPicker({
-  id, name, locations, value, onChange, onEdit, placeholder, includeRegions, required, disabled,
+  id, name, locations, value, onChange, onEdit, placeholder, includeRegions, includeParentRegions, required, disabled,
 }: Props) {
   const [query, setQuery] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -40,9 +41,18 @@ export function NeighborhoodPicker({
     const towns = locations.map(({ location_id, region, dong }) =>
       option(location_id, region + " " + dong));
     if (!includeRegions) return towns;
-    const regions = [...new Set(locations.map(({ region }) => region))];
-    return [option("", "전체 동네"), ...regions.map((region) => option(regionPrefix + region, region + " 전체")), ...towns];
-  }, [locations, includeRegions]);
+    const regions = new Set<string>();
+    for (const { region } of locations) {
+      if (regions.has(region)) continue;
+      if (includeParentRegions) {
+        const parts = region.split(" ");
+        for (let end = 1; end < parts.length; end++) regions.add(parts.slice(0, end).join(" "));
+      }
+      regions.add(region);
+    }
+    const choices = required ? [] : [option("", "전체 동네")];
+    return [...choices, ...Array.from(regions, (region) => option(regionPrefix + region, region + " 전체")), ...towns];
+  }, [locations, includeRegions, includeParentRegions, required]);
 
   const committed = options.find((choice) => choice.value === value);
   const terms = (query ?? "").normalize("NFKC").replaceAll("서울특별시", "서울").trim().split(/\s+/).filter(Boolean);
@@ -109,7 +119,7 @@ export function NeighborhoodPicker({
       {open && (
         <div className={styles.dropdown}>
           {visible.length ? (
-            <ul id={listId} className={styles.options} role="listbox" aria-label="동네 검색 결과">
+            <ul id={listId} className={styles.options} role="listbox" aria-label={includeRegions ? "지역 검색 결과" : "동네 검색 결과"}>
               {visible.map((choice, index) => (
                 <li key={choice.value} role="presentation">
                   <button id={listId + "-" + index} type="button" tabIndex={-1} role="option"
@@ -120,8 +130,8 @@ export function NeighborhoodPicker({
                 </li>
               ))}
             </ul>
-          ) : <p role="status">{terms.length ? "일치하는 동네가 없어요." : "시·군·구나 읍·면·동 이름을 입력해 주세요."}</p>}
-          {matches.length > optionLimit && <p>동네 이름을 더 입력하면 결과를 좁힐 수 있어요.</p>}
+          ) : <p role="status">{terms.length ? (includeRegions ? "일치하는 지역이 없어요." : "일치하는 동네가 없어요.") : "시·군·구나 읍·면·동 이름을 입력해 주세요."}</p>}
+          {matches.length > optionLimit && <p>지역 이름을 더 입력하면 결과를 좁힐 수 있어요.</p>}
         </div>
       )}
     </div>

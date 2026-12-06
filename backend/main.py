@@ -4,6 +4,7 @@ from asyncio import Semaphore
 from base64 import b64decode
 from binascii import Error as Base64Error
 from contextlib import asynccontextmanager
+from itertools import chain
 from pathlib import Path
 from sqlite3 import Connection, Row
 from typing import Annotated, Literal
@@ -21,9 +22,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import auth, chat, claims, management, matching
 from .db import found_catalog_items, initialize, public_data_published, public_lost_item, public_lost_items
-from .dependencies import DB, require_location
+from .dependencies import DB, require_candidate_scope, require_location
 from .images import demo_found_thumbnail, photo_response, public_data_thumbnail, read_uploaded_photo
-from .image_search import ImageRanker, catalog_photos
+from .image_search import REFERENCE_SEARCH_LIMIT, ImageRanker, catalog_photos, reference_catalog_photos
 from .models import (
     CandidateQuery, CandidateResult, Category, Coordinates, FoundRegistration, FoundSummary, Location,
     LostImageKind, LostRegistration, PhotoAnalysis, PublicLostDetail, PublicLostItem, RegistrationResult,
@@ -44,11 +45,6 @@ async def lifespan(app: FastAPI):
     }
     live = os.environ.get("FIND_YOU_LIVE") == "1"
     app.state.demo_mode = not live
-    app.state.chat_preview_origin = (
-        auth.CHAT_PREVIEW_ORIGIN
-        if not live and app.state.google_login is None and os.environ.get("FIND_YOU_CHAT_PREVIEW") == "1"
-        else None
-    )
     if live and (app.state.google_login is None or not app.state.google_login.secure_cookie):
         raise ValueError("FIND_YOU_LIVE=1 requires Google login and an HTTPS origin")
     initialize(app.state.db_path, with_demo=not live)
@@ -97,10 +93,10 @@ def auth_session(request: Request, db: DB) -> dict:
     return {
         "google_client_id": login.client_id if login else None,
         "origin": auth.session_origin(request),
-        "chat_preview": request.app.state.chat_preview_origin is not None,
         "user": account,
         "demo_mode": request.app.state.demo_mode,
         "photo_description_available": request.app.state.photo_describer is not None,
+        "public_found_image_search_available": public_data_published(db),
     }
 
 
@@ -136,19 +132,6 @@ def logout(request: Request, response: Response, db: DB) -> None:
         with db:
             auth.end_session(db, token)
     response.delete_cookie(auth.SESSION_COOKIE, httponly=True, secure=origin.startswith("https://"), samesite="lax")
-
-
-@app.post("/api/auth/chat-preview/{profile}", status_code=204)
-def chat_preview_login(profile: Literal["author", "visitor"], request: Request, response: Response, db: DB) -> None:
-    origin = request.app.state.chat_preview_origin
-    if origin is None or request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
-        raise HTTPException(status_code=404, detail="테스트 로그인을 이용할 수 없어요.")
-    auth.require_same_origin(request, origin)
-    token = auth.start_session(
-        db, f"chat-preview:{profile}", auth.CHAT_PREVIEW_PROFILES[profile], request.cookies.get(auth.SESSION_COOKIE),
-    )
-    response.headers["Cache-Control"] = "no-store"
-    response.set_cookie(auth.SESSION_COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True, samesite="lax")
 
 
 @app.get("/api/locations")
@@ -296,33 +279,47 @@ async def search_catalog_by_image(
     region: Annotated[str | None, Query(max_length=80)] = None,
     location_id: Annotated[str | None, Query(max_length=80)] = None,
     category: Category | None = None,
+    categories: Annotated[list[Category] | None, Query(max_length=7)] = None,
 ) -> list[FoundSummary | PublicLostItem]:
-    owner_id = None
-    if view == "found":
-        owner_id = auth.require_user(request, db)["user_id"]
-    elif view == "all":
-        user = auth.session_user(request, db)
-        if user is not None:
-            owner_id = user["user_id"]
+    published = view != "lost" and public_data_published(db)
+    if view == "found" and not published:
+        user = auth.require_user(request, db)
+    else:
+        user = auth.session_user(request, db) if view != "lost" else None
+    owner_id = user["user_id"] if user is not None else None
     photo = await read_uploaded_photo(request)
     ranker: ImageRanker = request.app.state.image_ranker
+    group = tuple(categories or ())
 
-    def catalog_rows() -> tuple[list[Row], list[Row]]:
+    def catalog_rows() -> tuple[list[Row], list[Row], list[Row]]:
         lost = [] if view == "found" else public_lost_items(
             db, q, region, location_id, category, include_examples=view == "all",
         )
-        found = found_catalog_items(db, q, region, location_id, category, owner_id=owner_id) if owner_id is not None else []
-        return lost, found
+        if group:
+            lost = [row for row in lost if row["category"] in group]
+        found = found_catalog_items(
+            db, q, region, location_id, category, owner_id=owner_id, categories=group,
+        ) if owner_id is not None else []
+        references = [row for row in found_catalog_items(
+            db, q, region, location_id, category, include_references=True, require_clear_thumbnail=True, categories=group,
+        ) if row["status"] == "reference"] if published else []
+        return lost, found, references
 
     def ranked_posts() -> list[FoundSummary | PublicLostItem]:
-        lost, found = catalog_rows()
-        order = ranker.rank(photo.content, catalog_photos(db, lost, found, owner_id))
+        lost, found, references = catalog_rows()
+        candidates = chain(
+            catalog_photos(db, lost, found, owner_id),
+            reference_catalog_photos(db, references, ranker.reference_model_key),
+        )
+        order = ranker.rank(photo.content, candidates, limit=REFERENCE_SEARCH_LIMIT if references else None)
         if not order:
             return []
         # Read the published status again after inference in case a post was hidden or removed.
-        lost, found = catalog_rows()
+        lost, found, references = catalog_rows()
         posts: dict[str, FoundSummary | PublicLostItem] = {row["item_id"]: public_lost_post(row) for row in lost}
         posts.update((row["item_id"], found_post(row, True)) for row in found)
+        login_enabled = auth.session_origin(request) is not None
+        posts.update((row["item_id"], found_post(row, login_enabled)) for row in references)
         return [posts[item_id] for item_id in order if item_id in posts]
 
     slot = request.app.state.photo_description_slot
@@ -440,5 +437,5 @@ async def describe_photo(request: Request, db: DB) -> PhotoAnalysis:
 
 @app.post("/api/candidates/check")
 def check_candidates(query: CandidateQuery, request: Request, db: DB) -> CandidateResult:
-    require_location(db, query.location_id)
+    require_candidate_scope(db, query)
     return CandidateResult(has_candidate=matching.has_candidate(db, query, encoder=request.app.state.text_encoder))

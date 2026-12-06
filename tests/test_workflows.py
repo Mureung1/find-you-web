@@ -213,6 +213,39 @@ class LiveAPI(unittest.TestCase):
         board_wallets = "/api/lost-items?include_examples=false&category=wallet&location_id=mapo-yeonnam"
         self.assertEqual(self.request(board_wallets), [])
 
+    def test_region_candidate_check_and_claim_span_districts_in_the_selected_city(self):
+        features = "바깥쪽에 보라색 삼각 자수"
+        draft = {"title": "삼각 자수가 있는 가방", "category": "bag", "event_date": "2026-01-01", "features": features}
+
+        def register(location_id):
+            item = self.request("/api/found-items", actor="finder", method="POST", code=201,
+                                body={**draft, "location_id": location_id})
+            item_id = item["item_id"]
+            self.addCleanup(self.request, f"/api/my/items/{item_id}", actor="finder", method="DELETE")
+            return item_id
+
+        inside = {register("4111113000"), register("4111710500")}
+        register("mapo-mangwon")
+        endpoint = "/api/candidates/check"
+        query = {"category": "bag", "features": features}
+        for region, expected in (("경기도 수원시", True), ("경기도 수원시 영통구", True),
+                                 ("경기도 수원시 권선구", False), ("경기도 가평군", False)):
+            with self.subTest(region=region):
+                self.assertEqual(self.request(endpoint, method="POST", body={**query, "region": region}),
+                                 {"has_candidate": expected})
+        self.request(endpoint, method="POST", body=query, code=422)
+        self.request(endpoint, method="POST", body={**query, "region": "경기도 수원"}, code=422)
+        self.request(endpoint, method="POST", body={**query, "region": "경기도 수원시", "location_id": "mapo-mangwon"}, code=422)
+
+        proof = {**query, "region": "경기도 수원시", "proof": "가방 안쪽에 제 별명이 적혀 있어요."}
+        claim = self.request("/api/claims", actor="claimant", method="POST", body=proof, code=201)
+        self.assertEqual(self.request("/api/claims", actor="claimant", method="POST", body=proof, code=201), claim)
+        mine = next(row for row in self.request("/api/claims/mine", actor="claimant") if row["claim_id"] == claim["claim_id"])
+        self.assertEqual(mine["region"], "경기도 수원시")
+        self.assertIsNone(mine["dong"])
+        review = next(row for row in self.request("/api/claims/review", actor="reviewer") if row["claim_id"] == claim["claim_id"])
+        self.assertEqual({candidate["item_id"] for candidate in review["candidates"]}, inside)
+
     def test_board_images_respect_consent_and_can_be_removed(self):
         board = "/api/lost-items?include_examples=false"
         item = {"location_id": "mapo-seongsan", "category": "clothing", "title": "빨간 모자 사진 테스트",
@@ -354,6 +387,36 @@ class LiveAPI(unittest.TestCase):
         self.assertEqual(signed_in_home[0]["item_id"], own)
         self.request(endpoint, method="POST", body=b"broken photo", media="image/jpeg", code=422)
 
+    def test_published_photo_search_uses_only_approved_public_thumbnails(self):
+        rows = (
+            ("public-red", "police:red", "Red bag", "bag", "서울", "2026-11-01"),
+            ("public-green", "police:green", "Green umbrella", "accessory", "서울", "2026-11-01"),
+            ("private-photo", "police:private", "Hidden bag", "bag", "서울", "2026-11-01"),
+        )
+        red, green = test_photo(color="red"), test_photo(color="green")
+        with closing(connect(self.db_path)) as db, db:
+            db.executemany("INSERT INTO reference_found_items VALUES (?, ?, ?, ?, ?, ?)", rows)
+            db.executemany(
+                "INSERT INTO reference_found_photos (item_id, content, clear_thumbnail) VALUES (?, ?, ?)",
+                (("public-red", red, 1), ("public-green", green, 1), ("private-photo", red, 0)),
+            )
+            db.execute("INSERT INTO catalog_settings VALUES ('publish_public_data')")
+        try:
+            self.assertTrue(self.request("/api/auth/session")["public_found_image_search_available"])
+            path = "/api/catalog/image-search"
+            upload = {"method": "POST", "media": "image/jpeg", "body": red}
+            found = self.request(path + "?view=found", **upload)
+            self.assertEqual([row["item_id"] for row in found], ["public-red", "public-green"])
+            self.assertTrue(found[0]["has_thumbnail"])
+            self.assertTrue(found[0]["chat_available"])
+            self.assertNotIn("features", found[0])
+            home = self.request(path + "?view=all&categories=bag&region=" + quote("서울"), **upload)
+            self.assertEqual([row["item_id"] for row in home], ["public-red"])
+        finally:
+            with closing(connect(self.db_path)) as db, db:
+                db.executemany("DELETE FROM reference_found_items WHERE item_id = ?", ((row[0],) for row in rows))
+                db.execute("DELETE FROM catalog_settings WHERE name = 'publish_public_data'")
+
     def test_found_catalog_is_owner_only_and_searches_safe_fields(self):
         draft = {
             "location_id": "mapo-sangam", "category": "electronics", "title": "검정색 휴대폰 검색 테스트",
@@ -465,20 +528,37 @@ class LiveAPI(unittest.TestCase):
                  "event_date": "2026-01-01", "consent_to_publish": True, "description": "별 장식"}
         item_id = self.request("/api/lost-items", actor="finder", method="POST", body=draft, code=201)["item_id"]
         start = f"/api/lost-items/{item_id}/chat"
-        self.request(start, method="POST", body={}, code=401)
-        self.request(start, actor="finder", method="POST", body={}, code=409)
-        self.request(start, actor="claimant", method="POST", body={}, code=403, origin="http://elsewhere.test")
+        message = {"body": "가방을 본 것 같아요.\n어디에서 만나면 될까요?", "client_id": str(uuid4())}
+        self.request(start, code=401)
+        self.request(start, actor="finder", code=409)
+        self.request(start, method="POST", body=message, code=401)
+        self.request(start, actor="finder", method="POST", body=message, code=409)
+        self.request(start, actor="claimant", method="POST", body=message, code=403, origin="http://elsewhere.test")
+        self.request(start, actor="claimant", method="POST", body={}, code=422)
+        self.request(start, actor="claimant", method="POST", body={**message, "body": "   "}, code=422)
+        self.assertEqual(self.request(start, actor="claimant"), {"chat_id": None})
+        legacy_id = str(uuid4())
+        with closing(connect(self.db_path)) as db, db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM chats WHERE item_id = ?", (item_id,)).fetchone()[0], 0)
+            db.execute(
+                """INSERT INTO chats (chat_id, item_id, item_title, owner_id, visitor_id, updated_at)
+                   SELECT ?, item_id, title, owner_id, (SELECT user_id FROM users WHERE google_sub = 'other'), ?
+                   FROM items WHERE item_id = ?""",
+                (legacy_id, "2026-01-01T00:00:00+00:00", item_id),
+            )
         self.assertEqual(self.request("/api/chats", actor="finder"), [])
-        room = self.request(start, actor="claimant", method="POST", body={}, code=201)
-        self.assertEqual(self.request(start, actor="claimant", method="POST", body={}, code=201), room)
+        self.assertEqual(self.request("/api/chats", actor="other"), [])
+        self.assertEqual(self.request(start, actor="other"), {"chat_id": None})
+        room = self.request(start, actor="claimant", method="POST", body=message, code=201)
+        self.assertEqual(self.request(start, actor="claimant", method="POST", body=message, code=201), room)
+        self.assertEqual(self.request(start, actor="claimant"), room)
         path = f"/api/chats/{room['chat_id']}"
         self.request(path, actor="reviewer", code=404)
         self.request(path, code=401)
-        self.assertEqual(self.request(path, actor="finder")["messages"], [])
-        message = {"body": "가방을 본 것 같아요.\n어디에서 만나면 될까요?", "client_id": str(uuid4())}
         self.request(path + "/messages", actor="reviewer", method="POST", body=message, code=404)
-        sent = self.request(path + "/messages", actor="claimant", method="POST", body=message, code=201)
+        sent, = self.request(path, actor="claimant")["messages"]
         self.assertEqual(self.request(path + "/messages", actor="claimant", method="POST", body=message, code=201), sent)
+        self.assertEqual(sent["body"], message["body"])
         self.assertTrue(sent["mine"])
         inbox, = self.request("/api/chats", actor="finder")
         self.assertEqual(inbox["latest_message"], message["body"])
@@ -494,7 +574,7 @@ class LiveAPI(unittest.TestCase):
         self.assertEqual(len(self.request(f"{path}?before={second['message_id']}", actor="finder")["messages"]), 1)
         self.request(f"/api/my/items/{item_id}", actor="finder", method="PUT", body={**draft, "kind": "lost", "status": "returned"})
         self.assertTrue(self.request(f"/api/lost-items/{item_id}")["chat_available"])
-        self.request(start, actor="other", method="POST", body={}, code=201)
+        self.assertEqual(self.request(start, actor="other", method="POST", body=message, code=201), {"chat_id": legacy_id})
         self.request(f"/api/my/items/{item_id}", actor="finder", method="DELETE")
         past = self.request(path, actor="claimant")
         self.assertIsNone(past["chat"]["public_item_id"])
@@ -512,25 +592,102 @@ class LiveAPI(unittest.TestCase):
         owner_path = f"/api/my/items/{item_id}"
         self.addCleanup(self.request, owner_path, actor="other", method="DELETE")
         start = f"/api/found-items/{item_id}/chat"
-        self.request(start, method="POST", body={}, code=401)
-        self.request(start, actor="other", method="POST", body={}, code=409)
-        self.request(f"/api/lost-items/{item_id}/chat", actor="claimant", method="POST", body={}, code=404)
-        self.request("/api/found-items/demo-found-01/chat", actor="claimant", method="POST", body={}, code=404)
+        message = {"body": "습득한 물건에 대해 문의드려요.", "client_id": str(uuid4())}
+        self.request(start, method="POST", body=message, code=401)
+        self.request(start, actor="other", method="POST", body=message, code=409)
+        self.request(f"/api/lost-items/{item_id}/chat", actor="claimant", code=404)
+        self.request("/api/found-items/demo-found-01/chat", actor="claimant", code=404)
+        self.assertEqual(self.request(start, actor="claimant"), {"chat_id": None})
         with closing(connect(self.db_path)) as db, db:
             db.execute("UPDATE items SET status = 'returned' WHERE item_id = ?", (item_id,))
-        room = self.request(start, actor="claimant", method="POST", body={}, code=201)
+        room = self.request(start, actor="claimant", method="POST", body=message, code=201)
         path = f"/api/chats/{room['chat_id']}"
         self.request(path, actor="reviewer", code=404)
-        self.request(path + "/messages", actor="claimant", method="POST", code=201,
-                     body={"body": "습득한 물건에 대해 문의드려요.", "client_id": str(uuid4())})
         thread = self.request(path, actor="other")
         self.assertEqual(thread["chat"]["public_item_kind"], "found")
         self.assertEqual(thread["chat"]["public_item_id"], item_id)
-        self.assertEqual(len(thread["messages"]), 1)
+        first, = thread["messages"]
+        self.assertEqual(first["body"], message["body"])
         self.request(owner_path, actor="other", method="PUT",
                      body={**draft, "kind": "found", "consent_to_publish": False})
-        self.request(start, actor="finder", method="POST", body={}, code=404)
+        self.request(start, actor="finder", method="POST", body=message, code=404)
         self.assertIsNone(self.request(path, actor="claimant")["chat"]["public_item_id"])
+
+
+    def test_published_reference_posts_have_distinct_virtual_chat_authors(self):
+        items = {"umbrella-ref": 1, "wallet-ref": 1, "hidden-ref": 0}
+        photo = test_photo()
+        with closing(connect(self.db_path)) as db, db:
+            db.executemany(
+                "INSERT INTO reference_found_items VALUES (?, ?, ?, ?, ?, ?)",
+                ((item_id, f"chat:{item_id}", item_id, "other", "서울", "2026-11-01") for item_id in items),
+            )
+            db.executemany(
+                "INSERT INTO reference_found_photos VALUES (?, ?, ?)",
+                ((item_id, photo, approved) for item_id, approved in items.items()),
+            )
+            db.execute("INSERT INTO catalog_settings VALUES ('publish_public_data')")
+
+        try:
+            message = {"body": "우산을 어디에서 찾을 수 있나요?", "client_id": str(uuid4())}
+            post = {"method": "POST", "body": message}
+            umbrella = "/api/found-items/umbrella-ref"
+            wallet = "/api/found-items/wallet-ref"
+            start = umbrella + "/chat"
+            self.assertTrue(self.request(umbrella)["chat_available"])
+            self.assertTrue(self.request(wallet)["chat_available"])
+            self.assertEqual(self.request(start, actor="claimant"), {"chat_id": None})
+            with closing(connect(self.db_path)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM chats WHERE reference_item_id = ?", ("umbrella-ref",)).fetchone()[0], 0)
+                self.assertIsNone(db.execute("SELECT 1 FROM users WHERE google_sub = ?", (f"{auth.REFERENCE_AUTHOR_PREFIX}umbrella-ref",)).fetchone())
+            self.request(start, **post, code=401)
+            self.request("/api/found-items/hidden-ref/chat", actor="claimant", **post, code=404)
+            self.request("/api/lost-items/umbrella-ref/chat", actor="claimant", **post, code=404)
+
+            room = self.request(start, actor="claimant", **post, code=201)
+            self.assertEqual(self.request(start, actor="claimant", **post, code=201), room)
+            self.assertEqual(self.request(start, actor="claimant"), room)
+            wallet_room = self.request(wallet + "/chat", actor="claimant", **post, code=201)
+            other_room = self.request(start, actor="other", **post, code=201)
+            self.assertEqual(len({room["chat_id"], wallet_room["chat_id"], other_room["chat_id"]}), 3)
+
+            path = f"/api/chats/{room['chat_id']}"
+            summary = self.request(path, actor="claimant")["chat"]
+            self.request(path, actor="other", code=404)
+            self.request(path + "/messages", actor="other", method="POST", body=message, code=404)
+            self.assertEqual(summary["public_item_id"], "umbrella-ref")
+            self.assertEqual(summary["public_item_kind"], "found")
+            self.assertIsNone(summary["item_status"])
+            self.assertIsNone(summary["completion"])
+            self.assertTrue(summary["can_send"])
+            self.assertTrue(summary["peer_name"].startswith("가상 작성자 "))
+            wallet_summary = self.request(f"/api/chats/{wallet_room['chat_id']}", actor="claimant")["chat"]
+            other_summary = self.request(f"/api/chats/{other_room['chat_id']}", actor="other")["chat"]
+            self.assertNotEqual(summary["peer_name"], wallet_summary["peer_name"])
+            self.assertEqual(summary["peer_name"], other_summary["peer_name"])
+
+            sent, = self.request(path, actor="claimant")["messages"]
+            self.assertEqual(sent["body"], message["body"])
+            inbox = {entry["chat_id"]: entry for entry in self.request("/api/chats", actor="claimant")}
+            self.assertEqual(inbox[room["chat_id"]]["latest_message"], message["body"])
+            with closing(connect(self.db_path)) as db, db:
+                db.execute("UPDATE reference_found_photos SET clear_thumbnail = 0 WHERE item_id = 'umbrella-ref'")
+                owners = db.execute(
+                    "SELECT COUNT(DISTINCT owner_id) FROM chats WHERE reference_item_id IN (?, ?)",
+                    ("umbrella-ref", "wallet-ref"),
+                ).fetchone()[0]
+                self.assertEqual(owners, 2)
+            self.request(start, actor="claimant", **post, code=404)
+            self.request(path + "/messages", actor="claimant", method="POST", body={**message, "client_id": str(uuid4())}, code=409)
+            thread = self.request(path, actor="claimant")
+            self.assertFalse(thread["chat"]["can_send"])
+            self.assertIsNone(thread["chat"]["public_item_id"])
+            self.assertEqual(thread["messages"], [sent])
+        finally:
+            with closing(connect(self.db_path)) as db, db:
+                db.executemany("DELETE FROM users WHERE google_sub = ?", ((f"{auth.REFERENCE_AUTHOR_PREFIX}{item_id}",) for item_id in items))
+                db.executemany("DELETE FROM reference_found_items WHERE item_id = ?", ((item_id,) for item_id in items))
+                db.execute("DELETE FROM catalog_settings WHERE name = 'publish_public_data'")
 
 
 class TeamData(unittest.TestCase):
@@ -581,6 +738,35 @@ class TeamData(unittest.TestCase):
             rows = db.execute("SELECT item_id, location_id, owner_id, found_summary_public FROM items").fetchall()
             self.assertEqual([tuple(row) for row in rows], [("old-found", "mapo-yeonnam", None, 0)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM item_photos").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_old_claim_scope_keeps_claims_and_candidate_links(self):
+        db_path = Path(self.enterContext(TemporaryDirectory())) / "old-claims.sqlite3"
+        initialize(db_path)
+        with closing(connect(db_path)) as db, db:
+            db.executescript("""
+                DROP TABLE claims;
+                CREATE TABLE claims (
+                    claim_id TEXT PRIMARY KEY NOT NULL,
+                    claimant_id TEXT NOT NULL REFERENCES users(user_id),
+                    location_id TEXT NOT NULL REFERENCES locations(location_id),
+                    category TEXT NOT NULL, features TEXT NOT NULL, proof TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
+                    approved_item_id TEXT REFERENCES items(item_id), reviewer_id TEXT REFERENCES users(user_id), reply TEXT
+                );
+                INSERT INTO users VALUES ('saved-claimant', 'saved-claimant', 'Claimant');
+                INSERT INTO claims (claim_id, claimant_id, location_id, category, features, proof, status, created_at, approved_item_id)
+                VALUES ('saved-claim', 'saved-claimant', 'mapo-seongsan', 'accessory', '별 스티커', '소유 확인 설명', 'approved',
+                        '2026-12-01T00:00:00+00:00', 'demo-found-01');
+                INSERT INTO claim_candidates VALUES ('saved-claim', 'demo-found-01');
+            """)
+        initialize(db_path)
+        initialize(db_path)
+        with closing(connect(db_path)) as db:
+            claim = db.execute("SELECT location_id, region, status, approved_item_id FROM claims WHERE claim_id = 'saved-claim'").fetchone()
+            self.assertEqual(tuple(claim), ("mapo-seongsan", None, "approved", "demo-found-01"))
+            link = db.execute("SELECT claim_id, item_id FROM claim_candidates").fetchone()
+            self.assertEqual(tuple(link), ("saved-claim", "demo-found-01"))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_team_export_respects_excluded_items(self):

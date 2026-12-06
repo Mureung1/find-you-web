@@ -1,13 +1,14 @@
 from datetime import datetime, timezone
 from sqlite3 import Connection, Row
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from . import auth
 from .claims import ensure_item_editable, remove_pending_candidate
+from .db import public_data_published
 from .dependencies import DB, write_transaction
 
 
@@ -17,6 +18,10 @@ MESSAGE_PAGE = 50
 
 class ChatStart(BaseModel):
     chat_id: str
+
+
+class ChatLookup(BaseModel):
+    chat_id: str | None
 
 
 class ChatSummary(BaseModel):
@@ -54,25 +59,29 @@ class SendMessage(BaseModel):
 
 
 PUBLIC_POST = "((i.kind = 'lost' AND i.consent_to_publish = 1) OR (i.kind = 'found' AND i.found_summary_public = 1))"
+ChatPostColumn = Literal["item_id", "reference_item_id"]
 
 
 CHAT_SUMMARY_QUERY = f"""
     SELECT c.chat_id, c.item_title, c.updated_at,
            peer.display_name AS peer_name,
-           i.item_id IS NOT NULL AS can_send,
-           i.kind AS item_kind,
+           i.item_id IS NOT NULL OR public_reference.item_id IS NOT NULL AS can_send,
+           COALESCE(i.kind, CASE WHEN c.reference_item_id IS NOT NULL THEN 'found' END) AS item_kind,
            i.status AS item_status,
            CASE WHEN i.owner_id = :actor AND i.status IN ('searching', 'held') THEN
                CASE WHEN EXISTS (
                    SELECT 1 FROM claims c2 WHERE c2.approved_item_id = i.item_id AND c2.status = 'approved'
                ) THEN 'review' ELSE 'available' END
            END AS completion,
-           CASE WHEN {PUBLIC_POST} THEN i.item_id END AS public_item_id,
-           CASE WHEN {PUBLIC_POST} THEN i.kind END AS public_item_kind,
+           CASE WHEN {PUBLIC_POST} THEN i.item_id ELSE public_reference.item_id END AS public_item_id,
+           CASE WHEN {PUBLIC_POST} THEN i.kind WHEN public_reference.item_id IS NOT NULL THEN 'found' END AS public_item_kind,
            substr(latest.body, 1, 120) AS latest_message
     FROM chats c
     JOIN users peer ON peer.user_id = CASE WHEN c.owner_id = :actor THEN c.visitor_id ELSE c.owner_id END
     LEFT JOIN items i ON i.item_id = c.item_id
+    LEFT JOIN reference_found_photos public_reference ON public_reference.item_id = c.reference_item_id
+        AND public_reference.clear_thumbnail = 1
+        AND EXISTS (SELECT 1 FROM catalog_settings WHERE name = 'publish_public_data')
     LEFT JOIN chat_messages latest ON latest.message_id = (
         SELECT m.message_id FROM chat_messages m WHERE m.chat_id = c.chat_id ORDER BY m.message_id DESC LIMIT 1
     )
@@ -101,36 +110,84 @@ def _message(row: Row, actor: str) -> ChatMessage:
     )
 
 
+@router.get("/lost-items/{item_id}/chat")
+def find_lost_chat(item_id: str, request: Request, db: DB) -> ChatLookup:
+    return _find_chat(item_id, "lost", request, db)
+
+
+@router.get("/found-items/{item_id}/chat")
+def find_found_chat(item_id: str, request: Request, db: DB) -> ChatLookup:
+    return _find_chat(item_id, "found", request, db)
+
+
+def _find_chat(item_id: str, kind: Literal["lost", "found"], request: Request, db: Connection) -> ChatLookup:
+    actor = auth.require_user(request, db)["user_id"]
+    _, post_column = _chat_post(db, item_id, kind, actor)
+    row = db.execute(
+        f"""SELECT c.chat_id FROM chats c WHERE c.{post_column} = ? AND c.visitor_id = ?
+            AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.chat_id = c.chat_id)""",
+        (item_id, actor),
+    ).fetchone()
+    return ChatLookup(chat_id=row["chat_id"] if row else None)
+
+
+def _chat_post(db: Connection, item_id: str, kind: Literal["lost", "found"], actor: str) -> tuple[Row, ChatPostColumn]:
+    post = db.execute(
+        f"""SELECT i.title, i.owner_id FROM items i
+            WHERE i.item_id = ? AND i.kind = ? AND {PUBLIC_POST}""",
+        (item_id, kind),
+    ).fetchone()
+    if post is not None and post["owner_id"] is not None:
+        if post["owner_id"] == actor:
+            raise HTTPException(status_code=409, detail="내가 작성한 글의 대화는 채팅 목록에서 확인할 수 있어요.")
+        return post, "item_id"
+    if post is None and kind == "found" and public_data_published(db):
+        reference = db.execute(
+            """SELECT r.title FROM reference_found_items r JOIN reference_found_photos p USING (item_id)
+               WHERE r.item_id = ? AND p.clear_thumbnail = 1""",
+            (item_id,),
+        ).fetchone()
+        if reference is not None:
+            return reference, "reference_item_id"
+    raise HTTPException(status_code=404, detail="채팅할 수 있는 게시글을 찾을 수 없어요.")
+
+
+def _reference_author(db: Connection, item_id: str) -> str:
+    subject = f"{auth.REFERENCE_AUTHOR_PREFIX}{item_id}"
+    owner_id = str(uuid5(NAMESPACE_URL, f"find-you:{subject}"))
+    db.execute(
+        "INSERT INTO users (user_id, google_sub, display_name) VALUES (?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
+        (owner_id, subject, f"가상 작성자 {item_id[:8]}"),
+    )
+    return owner_id
+
+
 @router.post("/lost-items/{item_id}/chat", status_code=201)
-def start_lost_chat(item_id: str, request: Request, db: DB) -> ChatStart:
-    return _start_chat(item_id, "lost", request, db)
+def start_lost_chat(item_id: str, message: SendMessage, request: Request, db: DB) -> ChatStart:
+    return _start_chat(item_id, "lost", message, request, db)
 
 
 @router.post("/found-items/{item_id}/chat", status_code=201)
-def start_found_chat(item_id: str, request: Request, db: DB) -> ChatStart:
-    return _start_chat(item_id, "found", request, db)
+def start_found_chat(item_id: str, message: SendMessage, request: Request, db: DB) -> ChatStart:
+    return _start_chat(item_id, "found", message, request, db)
 
 
-def _start_chat(item_id: str, kind: Literal["lost", "found"], request: Request, db: Connection) -> ChatStart:
+def _start_chat(
+    item_id: str, kind: Literal["lost", "found"], message: SendMessage, request: Request, db: Connection,
+) -> ChatStart:
     actor = auth.require_user(request, db, write=True)["user_id"]
     with write_transaction(db):
-        post = db.execute(
-            f"""SELECT i.title, i.owner_id FROM items i
-                WHERE i.item_id = ? AND i.kind = ? AND {PUBLIC_POST}""",
-            (item_id, kind),
-        ).fetchone()
-        if post is None or post["owner_id"] is None:
-            raise HTTPException(status_code=404, detail="채팅할 수 있는 게시글을 찾을 수 없어요.")
-        if post["owner_id"] == actor:
-            raise HTTPException(status_code=409, detail="내가 작성한 글의 대화는 채팅 목록에서 확인할 수 있어요.")
+        post, post_column = _chat_post(db, item_id, kind, actor)
+        owner_id = post["owner_id"] if post_column == "item_id" else _reference_author(db, item_id)
         db.execute(
-            """INSERT INTO chats (chat_id, item_id, item_title, owner_id, visitor_id, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(item_id, visitor_id) DO NOTHING""",
-            (str(uuid4()), item_id, post["title"], post["owner_id"], actor, _now()),
+            f"""INSERT INTO chats (chat_id, {post_column}, item_title, owner_id, visitor_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT({post_column}, visitor_id) DO NOTHING""",
+            (str(uuid4()), item_id, post["title"], owner_id, actor, _now()),
         )
         row = db.execute(
-            "SELECT chat_id FROM chats WHERE item_id = ? AND visitor_id = ?", (item_id, actor),
+            f"SELECT chat_id FROM chats WHERE {post_column} = ? AND visitor_id = ?", (item_id, actor),
         ).fetchone()
+        _store_message(db, row["chat_id"], actor, message)
     return ChatStart(chat_id=row["chat_id"])
 
 
@@ -139,7 +196,7 @@ def inbox(request: Request, db: DB) -> list[ChatSummary]:
     actor = auth.require_user(request, db)["user_id"]
     rows = db.execute(
         CHAT_SUMMARY_QUERY
-        + " AND (c.visitor_id = :actor OR latest.message_id IS NOT NULL) ORDER BY c.updated_at DESC, c.chat_id",
+        + " AND latest.message_id IS NOT NULL ORDER BY c.updated_at DESC, c.chat_id",
         {"actor": actor},
     )
     return [ChatSummary(**dict(row)) for row in rows]
@@ -207,23 +264,27 @@ def complete_item(chat_id: str, request: Request, db: DB) -> ChatSummary:
 def send(chat_id: str, message: SendMessage, request: Request, db: DB) -> ChatMessage:
     actor = auth.require_user(request, db, write=True)["user_id"]
     with write_transaction(db):
-        chat = _require_chat(db, chat_id, actor)
-        client_id = str(message.client_id)
-        existing = db.execute(
-            "SELECT * FROM chat_messages WHERE chat_id = ? AND sender_id = ? AND client_id = ?",
-            (chat_id, actor, client_id),
-        ).fetchone()
-        if existing is not None:
-            if existing["body"] != message.body:
-                raise HTTPException(status_code=409, detail="이미 전송한 요청이에요. 새 메시지로 보내 주세요.")
-            return _message(existing, actor)
-        if not chat.can_send:
-            raise HTTPException(status_code=409, detail="삭제된 게시글의 채팅에는 새 메시지를 보낼 수 없어요.")
-        now = _now()
-        row = db.execute(
-            """INSERT INTO chat_messages (chat_id, sender_id, client_id, body, created_at)
-               VALUES (?, ?, ?, ?, ?) RETURNING *""",
-            (chat_id, actor, client_id, message.body, now),
-        ).fetchone()
-        db.execute("UPDATE chats SET updated_at = ? WHERE chat_id = ?", (now, chat_id))
+        return _store_message(db, chat_id, actor, message)
+
+
+def _store_message(db: Connection, chat_id: str, actor: str, message: SendMessage) -> ChatMessage:
+    chat = _require_chat(db, chat_id, actor)
+    client_id = str(message.client_id)
+    existing = db.execute(
+        "SELECT * FROM chat_messages WHERE chat_id = ? AND sender_id = ? AND client_id = ?",
+        (chat_id, actor, client_id),
+    ).fetchone()
+    if existing is not None:
+        if existing["body"] != message.body:
+            raise HTTPException(status_code=409, detail="이미 전송한 요청이에요. 새 메시지로 보내 주세요.")
+        return _message(existing, actor)
+    if not chat.can_send:
+        raise HTTPException(status_code=409, detail="삭제된 게시글의 채팅에는 새 메시지를 보낼 수 없어요.")
+    now = _now()
+    row = db.execute(
+        """INSERT INTO chat_messages (chat_id, sender_id, client_id, body, created_at)
+           VALUES (?, ?, ?, ?, ?) RETURNING *""",
+        (chat_id, actor, client_id, message.body, now),
+    ).fetchone()
+    db.execute("UPDATE chats SET updated_at = ? WHERE chat_id = ?", (now, chat_id))
     return _message(row, actor)

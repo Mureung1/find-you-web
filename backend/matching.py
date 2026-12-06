@@ -11,6 +11,7 @@ TOP_K = 5
 MIN_SCORE = 0.76
 MIN_SEMANTIC_SCORE = 0.90
 WORDS = re.compile(r"[^\W_]+")
+REGION_SCOPE = "(l.region = :region OR instr(l.region, :region || ' ') = 1)"
 
 
 @dataclass(frozen=True)
@@ -37,16 +38,23 @@ def feature_score(query: str, features: str, *, exact: bool = False) -> float:
     )
 
 
-def eligible_items(db: Connection, query: CandidateQuery) -> list[Row]:
+def region_exists(db: Connection, region: str) -> bool:
     return db.execute(
-        """
-        SELECT item_id, title, features FROM items
-        WHERE kind = 'found' AND status = 'held' AND location_id = ? AND category = ?
+        f"SELECT 1 FROM locations l WHERE {REGION_SCOPE} LIMIT 1", {"region": region},
+    ).fetchone() is not None
+
+
+def eligible_items(db: Connection, query: CandidateQuery) -> list[Row]:
+    scope = "i.location_id = :location_id" if query.location_id is not None else REGION_SCOPE
+    return db.execute(
+        f"""
+        SELECT i.item_id, i.title, i.features FROM items i JOIN locations l ON l.location_id = i.location_id
+        WHERE i.kind = 'found' AND i.status = 'held' AND i.category = :category AND {scope}
           AND NOT EXISTS (
-              SELECT 1 FROM claims WHERE approved_item_id = items.item_id AND status = 'approved'
+              SELECT 1 FROM claims WHERE approved_item_id = i.item_id AND status = 'approved'
           )
         """,
-        (query.location_id, query.category),
+        {"location_id": query.location_id, "region": query.region, "category": query.category},
     ).fetchall()
 
 

@@ -1,6 +1,8 @@
 import type { Category, LostImageKind } from "./find-you";
 
-export type ClaimQuery = { location_id: string; category: string; features: string };
+export type ClaimQuery = { category: string; features: string } & (
+  { location_id: string; region?: never } | { region: string; location_id?: never }
+);
 
 export type OwnedItem = {
   item_id: string;
@@ -31,7 +33,7 @@ export type Claim = {
   claim_id: string;
   category: Category;
   region: string;
-  dong: string;
+  dong: string | null;
   proof: string;
   features: string;
   status: keyof typeof claimLabels;

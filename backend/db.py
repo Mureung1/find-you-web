@@ -8,7 +8,30 @@ from .search_normalization import normalize_catalog_text, normalize_text
 from .seed import DEMO_LOST_POSTS, migrate_demo_locations, seed_demo
 
 
-SCHEMA = """
+CLAIMS_TABLE = """CREATE TABLE IF NOT EXISTS {table} (
+    claim_id TEXT PRIMARY KEY NOT NULL,
+    claimant_id TEXT NOT NULL REFERENCES users(user_id),
+    location_id TEXT REFERENCES locations(location_id),
+    region TEXT,
+    category TEXT NOT NULL,
+    features TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'returned')),
+    created_at TEXT NOT NULL,
+    approved_item_id TEXT REFERENCES items(item_id) ON DELETE SET NULL,
+    reviewer_id TEXT REFERENCES users(user_id),
+    reply TEXT,
+    CHECK ((location_id IS NULL) != (region IS NULL)),
+    CHECK (status != 'approved' OR approved_item_id IS NOT NULL)
+)"""
+CLAIMS_INDEXES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS approved_claim_item ON claims(approved_item_id) WHERE status = 'approved'",
+    "CREATE INDEX IF NOT EXISTS claims_by_user ON claims(claimant_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS claims_by_status ON claims(status, created_at)",
+)
+
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS locations (
     location_id TEXT PRIMARY KEY NOT NULL,
     region TEXT NOT NULL,
@@ -65,6 +88,8 @@ CREATE TABLE IF NOT EXISTS lost_item_images (
 CREATE TABLE IF NOT EXISTS chats (
     chat_id TEXT PRIMARY KEY NOT NULL,
     item_id TEXT REFERENCES items(item_id) ON DELETE SET NULL,
+    reference_item_id TEXT REFERENCES reference_found_items(item_id) ON DELETE SET NULL
+        CHECK (reference_item_id IS NULL OR item_id IS NULL),
     item_title TEXT NOT NULL,
     owner_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     visitor_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -88,20 +113,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS chat_messages_by_chat ON chat_messages(chat_id, message_id);
 
-CREATE TABLE IF NOT EXISTS claims (
-    claim_id TEXT PRIMARY KEY NOT NULL,
-    claimant_id TEXT NOT NULL REFERENCES users(user_id),
-    location_id TEXT NOT NULL REFERENCES locations(location_id),
-    category TEXT NOT NULL,
-    features TEXT NOT NULL,
-    proof TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'returned')),
-    created_at TEXT NOT NULL,
-    approved_item_id TEXT REFERENCES items(item_id) ON DELETE SET NULL,
-    reviewer_id TEXT REFERENCES users(user_id),
-    reply TEXT,
-    CHECK (status != 'approved' OR approved_item_id IS NOT NULL)
-);
+{CLAIMS_TABLE.format(table="claims")};
 
 CREATE TABLE IF NOT EXISTS claim_candidates (
     claim_id TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
@@ -109,9 +121,7 @@ CREATE TABLE IF NOT EXISTS claim_candidates (
     PRIMARY KEY (claim_id, item_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS approved_claim_item ON claims(approved_item_id) WHERE status = 'approved';
-CREATE INDEX IF NOT EXISTS claims_by_user ON claims(claimant_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS claims_by_status ON claims(status, created_at);
+{";\n".join(CLAIMS_INDEXES)};
 CREATE INDEX IF NOT EXISTS claim_candidates_by_item ON claim_candidates(item_id);
 
 CREATE TABLE IF NOT EXISTS imported_items (
@@ -139,6 +149,19 @@ CREATE TABLE IF NOT EXISTS reference_found_photos (
 CREATE TABLE IF NOT EXISTS catalog_settings (
     name TEXT PRIMARY KEY NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS reference_photo_signatures (
+    item_id TEXT PRIMARY KEY NOT NULL REFERENCES reference_found_photos(item_id) ON DELETE CASCADE,
+    model_key TEXT NOT NULL,
+    signature BLOB NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS invalidate_reference_photo_signature
+AFTER UPDATE OF content ON reference_found_photos
+WHEN NEW.content IS NOT OLD.content
+BEGIN
+    DELETE FROM reference_photo_signatures WHERE item_id = OLD.item_id;
+END;
 
 CREATE TABLE IF NOT EXISTS demo_found_thumbnail_sources (
     item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(item_id) ON DELETE CASCADE
@@ -169,10 +192,38 @@ def public_data_published(db: sqlite3.Connection) -> bool:
     return db.execute("SELECT 1 FROM catalog_settings WHERE name = 'publish_public_data'").fetchone() is not None
 
 
+def migrate_claim_scope(db: sqlite3.Connection) -> None:
+    def has_region() -> bool:
+        return any(row["name"] == "region" for row in db.execute("PRAGMA table_info(claims)"))
+
+    if has_region():
+        return
+    # Rebuild claims without cascading the old table's deletion to claim_candidates.
+    db.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if has_region():
+                return
+            fields = "claim_id, claimant_id, location_id, category, features, proof, status, created_at, approved_item_id, reviewer_id, reply"
+            db.execute(CLAIMS_TABLE.format(table="claims_with_scope"))
+            db.execute(f"INSERT INTO claims_with_scope ({fields}) SELECT {fields} FROM claims")
+            db.execute("DROP TABLE claims")
+            db.execute("ALTER TABLE claims_with_scope RENAME TO claims")
+            for statement in CLAIMS_INDEXES:
+                db.execute(statement)
+            if (db.execute("PRAGMA foreign_key_check(claims)").fetchone()
+                    or db.execute("PRAGMA foreign_key_check(claim_candidates)").fetchone()):
+                raise sqlite3.IntegrityError("Claim references could not be preserved")
+    finally:
+        db.execute("PRAGMA foreign_keys = ON")
+
+
 def initialize(path: Path, *, with_demo: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect(path)) as db, db:
         db.executescript(SCHEMA)
+        migrate_claim_scope(db)
         db.execute("BEGIN IMMEDIATE")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(locations)")}
         legacy = "place" in columns
@@ -188,6 +239,14 @@ def initialize(path: Path, *, with_demo: bool = True) -> None:
                 ALTER TABLE items ADD COLUMN found_summary_public INTEGER NOT NULL DEFAULT 0
                 CHECK (found_summary_public IN (0, 1))
             """)
+        chat_columns = {row["name"] for row in db.execute("PRAGMA table_info(chats)")}
+        if "reference_item_id" not in chat_columns:
+            db.execute("""
+                ALTER TABLE chats ADD COLUMN reference_item_id TEXT
+                REFERENCES reference_found_items(item_id) ON DELETE SET NULL
+                CHECK (reference_item_id IS NULL OR item_id IS NULL)
+            """)
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS chats_by_reference ON chats(reference_item_id, visitor_id)")
         photo_columns = {row["name"] for row in db.execute("PRAGMA table_info(reference_found_photos)")}
         if "clear_thumbnail" not in photo_columns:
             db.execute("""
@@ -266,7 +325,10 @@ def found_catalog_items(
         catalog += """
             UNION ALL
             SELECT item_id, title, category, event_date, 'reference',
-                   'reference-region:' || region, region, '동네 미상', NULL, 0, 1
+                   'reference-region:' || region, region, '동네 미상', NULL,
+                   clear_thumbnail = 1 AND EXISTS (
+                       SELECT 1 FROM catalog_settings WHERE name = 'publish_public_data'
+                   ), 1
             FROM reference_found_items JOIN reference_found_photos USING (item_id)
         """
         if require_clear_thumbnail:

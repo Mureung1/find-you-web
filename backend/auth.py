@@ -17,8 +17,7 @@ from google.oauth2.id_token import verify_oauth2_token
 
 SESSION_COOKIE = "find_you_session"
 SESSION_SECONDS = 7 * 24 * 60 * 60
-CHAT_PREVIEW_ORIGIN = "http://127.0.0.1:3000"
-CHAT_PREVIEW_PROFILES = {"author": "예시 작성자", "visitor": "예시 문의자"}
+REFERENCE_AUTHOR_PREFIX = "reference-author:"
 
 
 @dataclass(frozen=True)
@@ -108,7 +107,7 @@ def start_session(db: sqlite3.Connection, subject: str, name: str, old_token: st
     return token
 
 
-def current_user(db: sqlite3.Connection, token: str | None, *, preview: bool | None = None) -> sqlite3.Row | None:
+def current_user(db: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
     if not token:
         return None
     return db.execute(
@@ -116,9 +115,10 @@ def current_user(db: sqlite3.Connection, token: str | None, *, preview: bool | N
         SELECT u.user_id, u.display_name
         FROM sessions s JOIN users u ON s.user_id = u.user_id
         WHERE s.token_hash = :token_hash AND s.expires_at > :now
-          AND (:preview IS NULL OR (u.google_sub IN ('chat-preview:author', 'chat-preview:visitor')) = :preview)
+          AND u.google_sub NOT LIKE 'chat-preview:%'
+          AND u.google_sub NOT LIKE :virtual_subject
         """,
-        {"token_hash": session_hash(token), "now": int(time()), "preview": preview},
+        {"token_hash": session_hash(token), "now": int(time()), "virtual_subject": REFERENCE_AUTHOR_PREFIX + "%"},
     ).fetchone()
 
 
@@ -128,13 +128,13 @@ def end_session(db: sqlite3.Connection, token: str) -> None:
 
 def session_origin(request: Request) -> str | None:
     login = request.app.state.google_login
-    return login.origin if login is not None else request.app.state.chat_preview_origin
+    return login.origin if login is not None else None
 
 
 def session_user(request: Request, db: sqlite3.Connection) -> sqlite3.Row | None:
     if session_origin(request) is None:
         return None
-    return current_user(db, request.cookies.get(SESSION_COOKIE), preview=request.app.state.chat_preview_origin is not None)
+    return current_user(db, request.cookies.get(SESSION_COOKIE))
 
 
 def require_same_origin(request: Request, origin: str) -> None:

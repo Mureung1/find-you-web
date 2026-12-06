@@ -6,11 +6,11 @@ import { requestApi } from "@/lib/find-you";
 
 type Session = {
   google_client_id: string | null;
-  chat_preview: boolean;
   origin: string | null;
   user: { user_id: string; display_name: string; is_admin: boolean } | null;
   demo_mode: boolean;
   photo_description_available: boolean;
+  public_found_image_search_available: boolean;
 };
 
 export function useSession(enabled = true) {

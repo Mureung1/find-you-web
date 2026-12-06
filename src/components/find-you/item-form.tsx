@@ -6,11 +6,11 @@ import { type FormEvent, useCallback, useState } from "react";
 import { useLocations } from "@/hooks/use-locations";
 import { useNeighborhoodPosition } from "@/hooks/use-neighborhood-position";
 import { useSession } from "@/hooks/use-session";
-import { ApiError, lostItemPath, postApi, requestApi } from "@/lib/find-you";
+import { ApiError, foundItemPath, lostItemPath, postApi, requestApi } from "@/lib/find-you";
 import type { ClaimQuery } from "@/lib/management";
 import { ClaimForm } from "./claim-form";
 import { type LostImage, LostImageField } from "./lost-image-field";
-import { NeighborhoodPicker } from "./neighborhood-picker";
+import { NeighborhoodPicker, regionPrefix } from "./neighborhood-picker";
 import { type PhotoAnalysis, PhotoDescriptionField } from "./photo-description-field";
 import { CategorySelect } from "./select-fields";
 import neighborhoodStyles from "./neighborhood-picker.module.css";
@@ -18,7 +18,7 @@ import neighborhoodStyles from "./neighborhood-picker.module.css";
 const modes = {
   lost: { title: "분실물 등록", icon: Plus, intro: "잃어버린 물건과 마지막으로 본 동네를 알려 주세요.", endpoint: "lost-items" },
   found: { title: "습득물 등록", icon: ShieldCheck, intro: "물건을 주운 동네를 선택하고, 주인만 알 수 있는 특징을 따로 남겨 주세요.", endpoint: "found-items" },
-  match: { title: "특징으로 찾기", icon: LocateFixed, intro: "분실한 동네와 물건 종류, 기억나는 특징으로 후보가 있는지 확인할 수 있어요.", endpoint: "candidates/check" },
+  match: { title: "특징으로 찾기", icon: LocateFixed, intro: "분실한 지역과 물건 종류, 기억나는 특징으로 후보를 찾아보세요. 동을 모르면 시·군·구 전체를 선택할 수 있어요.", endpoint: "candidates/check" },
 };
 
 type Outcome = { message: string; candidate?: boolean; query?: ClaimQuery; itemId?: string; published?: boolean };
@@ -37,7 +37,7 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
   const [error, setError] = useState("");
   const [outcome, setOutcome] = useState<Outcome>();
   const [expiredSession, setExpiredSession] = useState(false);
-  const [locationId, setLocationId] = useState("");
+  const [locationValue, setLocationValue] = useState("");
   const [autoFields, setAutoFields] = useState<AutoFields>({
     category: { value: "" }, title: { value: "" }, eventDate: { value: "" },
   });
@@ -50,9 +50,9 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
   const boardUrl = isLost ? "/lost" : "/found";
   const boardName = isLost ? "분실했어요" : "습득했어요";
   const session = useSession();
-  const loginRequired = !isMatch && (expiredSession || Boolean(session && (session.google_client_id || session.chat_preview) && !session.user));
+  const loginRequired = !isMatch && (expiredSession || Boolean(session?.google_client_id && !session.user));
   const selectLocation = useCallback((value: string) => {
-    setLocationId(value);
+    setLocationValue(value);
     setError("");
     setOutcome(undefined);
   }, []);
@@ -103,16 +103,18 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
     setError("");
     setOutcome(undefined);
 
-    if (!locationId) return setError("동네 검색 결과에서 동네를 선택해 주세요.");
+    if (!locationValue) return setError(isMatch ? "검색 결과에서 지역을 선택해 주세요." : "동네 검색 결과에서 동네를 선택해 주세요.");
     if (!isMatch && title.length < 2) return setError("물건 이름을 두 글자 이상 입력해 주세요.");
     if (!isLost && features.length < 2) return setError("물건 특징을 두 글자 이상 입력해 주세요.");
     if (!isMatch && eventDate > today) return setError("오늘 또는 이전 날짜를 선택해 주세요.");
 
-    const scope = { location_id: locationId, category: String(fields.get("category") ?? "") };
+    const category = String(fields.get("category") ?? "");
     setBusy(true);
     try {
       if (isMatch) {
-        const query = { ...scope, features };
+        const scope = locationValue.startsWith(regionPrefix)
+          ? { region: locationValue.slice(regionPrefix.length) } : { location_id: locationValue };
+        const query: ClaimQuery = { ...scope, category, features };
         const { has_candidate } = await postApi<{ has_candidate: boolean }>(settings.endpoint, query);
         setOutcome({
           candidate: has_candidate,
@@ -120,7 +122,7 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
           message: has_candidate ? "입력한 조건에 맞는 후보가 있어요." : "입력한 조건에 맞는 후보가 없어요.",
         });
       } else {
-        const details = { ...scope, title, event_date: eventDate, consent_to_publish: consent };
+        const details = { location_id: locationValue, category, title, event_date: eventDate, consent_to_publish: consent };
         const result = isLost && lostImage ? await requestApi<{ item_id: string }>("lost-items/with-image", {
           method: "POST",
           headers: {
@@ -178,7 +180,7 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
               {isLost ? "내 글 보기" : "내 글에서 사진 추가"}
             </Link>}
             <Link href={outcome.published && outcome.itemId
-              ? (isLost ? lostItemPath(outcome.itemId) : `${boardUrl}#${outcome.itemId}`) : boardUrl} className="secondary-button">
+              ? (isLost ? lostItemPath(outcome.itemId) : foundItemPath(outcome.itemId)) : boardUrl} className="secondary-button">
               {outcome.published ? "게시한 글 보기" : `${boardName} 게시판`}
             </Link>
           </div>
@@ -192,7 +194,7 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
             )}
             <div className="field-grid">
               <div className="form-field">
-                <label htmlFor="item-neighborhood">동네</label>
+                <label htmlFor="item-neighborhood">{isMatch ? "검색 지역" : "동네"}</label>
                 {isLost && (
                   <div className={neighborhoodStyles.mobilePosition}>
                     <button type="button" className="secondary-button"
@@ -202,11 +204,11 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
                     {position.message && <p role="status">{position.message}</p>}
                   </div>
                 )}
-                <NeighborhoodPicker id="item-neighborhood" name="location_id" locations={locations}
-                  value={locationId} required disabled={loading || locationsError}
+                <NeighborhoodPicker id="item-neighborhood" name={isMatch ? undefined : "location_id"} locations={locations}
+                  value={locationValue} required includeRegions={isMatch} includeParentRegions={isMatch} disabled={loading || locationsError}
                   onEdit={isLost ? position.cancel : undefined}
                   onChange={(value) => { if (isLost) position.cancel(); selectLocation(value); }}
-                  placeholder={loading ? "동네 불러오는 중" : "예: 마포구 성산동"} />
+                  placeholder={loading ? "지역 불러오는 중" : isMatch ? "예: 마포구 또는 성산동" : "예: 마포구 성산동"} />
               </div>
               <label className="form-field">물건 종류
                 <CategorySelect name="category" placeholder="물건 종류 선택" required value={autoFields.category.value}

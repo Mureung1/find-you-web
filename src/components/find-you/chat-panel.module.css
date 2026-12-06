@@ -211,6 +211,11 @@
   padding: .5rem .65rem;
 }
 
+.inlineComposer {
+  border-top: 0;
+  padding: 0;
+}
+
 @media (max-width: 520px) {
   .thread {
     grid-template-columns: auto minmax(0, 1fr);

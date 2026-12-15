@@ -1,6 +1,6 @@
 "use client";
 
-import { Camera, ChevronDown, FileText, House, LocateFixed, MapPin, MessageCircle, Plus, Search, SlidersHorizontal, X } from "lucide-react";
+import { Camera, ChevronDown, FileText, House, LocateFixed, MapPin, MessageCircle, Plus, Search, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -355,11 +355,18 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
         </div>
 
         <section className={styles.results} ref={results} tabIndex={-1} aria-labelledby="results-heading">
-          <div className={styles.resultsHeading}>
+          <div className={styles.resultsHeading} data-view={view}>
             <h1 id="results-heading">{resultsTitle}</h1>
-            <Link href={activeView.writeHref} className={`primary-button ${styles.register}`}>
-              <Plus size={18} aria-hidden />{activeView.writeLabel}
-            </Link>
+            <div className={styles.registerActions}>
+              <Link href={activeView.writeHref} className={`primary-button ${styles.register}`}>
+                <Plus size={18} aria-hidden />{activeView.writeLabel}
+              </Link>
+              {view === "all" && (
+                <Link href={views.found.writeHref} className={`secondary-button ${styles.register}`}>
+                  <ShieldCheck size={18} aria-hidden />{views.found.writeLabel}
+                </Link>
+              )}
+            </div>
           </div>
           {photoValidation && <p className={styles.locationError} role="alert">{photoValidation}</p>}
           {photo && <div className={styles.imageSearchSummary}>

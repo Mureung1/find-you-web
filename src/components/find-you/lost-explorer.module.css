@@ -301,8 +301,13 @@
   overflow-wrap: anywhere;
 }
 
-.register {
+.registerActions {
+  display: flex;
   flex: none;
+  gap: .55rem;
+}
+
+.register {
   gap: .32rem;
   border-radius: .7rem;
   white-space: nowrap;
@@ -738,6 +743,21 @@
 
   .resultsHeading h1 {
     font-size: 1.22rem;
+  }
+
+  .resultsHeading[data-view="all"] {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .resultsHeading[data-view="all"] .registerActions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .resultsHeading[data-view="all"] .register {
+    min-height: 2.75rem;
+    font-size: .875rem;
   }
 
   .register {

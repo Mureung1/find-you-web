@@ -217,6 +217,75 @@
   margin-top: 24px;
 }
 
+.examples:not(:first-child) {
+  margin-top: 1.5rem;
+}
+
+.examples summary {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  width: fit-content;
+  margin-bottom: .7rem;
+  color: var(--ink-muted);
+  font-size: .9rem;
+  font-weight: 700;
+  cursor: pointer;
+  scroll-margin-top: 7rem;
+}
+
+.examples summary strong {
+  margin-left: .2rem;
+  color: var(--teal-dark);
+  font-variant-numeric: tabular-nums;
+}
+
+.examples:not([open]) summary svg {
+  transform: rotate(-90deg);
+}
+
+.examples .cardMeta {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.examples .cardMeta svg {
+  flex-shrink: 0;
+}
+
+.examplePages, .examplePages form {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: .5rem;
+  font-size: .87rem;
+}
+
+.examplePages {
+  margin-top: 1.25rem;
+}
+
+.examplePages > button {
+  padding-inline: .65rem;
+}
+
+.examplePages input {
+  width: 4.5rem;
+  min-height: 2.5rem;
+  padding: .2rem;
+  border: 1px solid var(--surface-border);
+  border-radius: .5rem;
+  background: white;
+  text-align: center;
+}
+
+.examplePages form button {
+  min-height: 2.5rem;
+  color: var(--teal-dark);
+  font-weight: 750;
+}
+
 .resultsHeading, .toolbar {
   display: flex;
   align-items: center;

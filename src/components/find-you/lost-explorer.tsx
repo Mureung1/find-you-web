@@ -3,12 +3,14 @@
 import { Camera, ChevronDown, FileText, House, LocateFixed, MapPin, MessageCircle, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useLocations } from "@/hooks/use-locations";
 import { useSession } from "@/hooks/use-session";
 import { suggestedItemKeywords } from "@/lib/catalog-keywords";
+import { examplePage, type ExamplePage } from "@/lib/example-catalog";
 import { ApiError, categories, type Category, type FoundItem, foundItemPath, foundPageSize, foundStatusLabels, foundThumbnailUrl, type LostItem, lostItemPath, lostItemPhoto, requestApi } from "@/lib/find-you";
 import { AccountLink } from "./account-link";
+import { ExampleBoard } from "./example-board";
 import { NeighborhoodPicker, regionPrefix } from "./neighborhood-picker";
 import { SiteBrand } from "./site-header";
 import styles from "./lost-explorer.module.css";
@@ -109,9 +111,10 @@ function ItemCard({ item, today }: { item: CatalogItem; today: string }) {
   );
 }
 
-export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
+export function LostExplorer({ initialItems, initialFoundItems, initialExamples, date, view }: {
   initialItems: LostItem[] | null;
   initialFoundItems: FoundItem[] | null;
+  initialExamples: ExamplePage;
   date: string;
   view: CatalogView;
 }) {
@@ -121,6 +124,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   const [lostResult, setLostResult] = useState<SearchResult<LostItem>>();
   const [foundResult, setFoundResult] = useState<FoundSearchResult>();
   const [foundPage, setFoundPage] = useState(0);
+  const [samplePage, setSamplePage] = useState(0);
   const [photo, setPhoto] = useState<SearchPhoto>();
   const [imageResult, setImageResult] = useState<ImageSearchResult>();
   const [photoValidation, setPhotoValidation] = useState("");
@@ -218,11 +222,24 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   const resultsSubject = [neighborhoodName, category?.label].filter(Boolean).join(" ");
   const resultsTitle = photo ? "사진 검색 결과"
     : filters.q ? `‘${filters.q}’ 검색 결과` : [resultsSubject, activeView.title].filter(Boolean).join(" ");
-  const suggestions = suggestedItemKeywords([...(initialItems ?? []), ...(initialFoundItems ?? [])].map((item) => item.title));
+  const examples = useMemo(() => {
+    if (photo) return null;
+    if (!locations.length && !request && !category) return initialExamples;
+    return examplePage(locations, view, samplePage, filters, category?.categories);
+  }, [photo, locations, request, category, initialExamples, view, samplePage, filters]);
+  const hasExamples = Boolean(examples?.total);
+  const showCount = !foundLoginRequired && (!loadingItems || items.length > 0) && (!hasExamples || items.length > 0);
+  const partialCount = !photo && (nextFoundPage || foundPage > 0 || hasExamples);
+  const suggestions = suggestedItemKeywords([
+    ...(initialItems ?? []).map(item => item.title),
+    ...(initialFoundItems ?? []).map(item => item.title),
+    ...initialExamples.posts.map(item => item.name),
+  ]);
   const showRail = !photo && suggestions.length > 0;
 
   function applySearch(query: string) {
     setFoundPage(0);
+    setSamplePage(0);
     setRequest({ filters: { ...filters, q: query } });
     results.current?.focus({ preventScroll: true });
     results.current?.scrollIntoView({ block: "start" });
@@ -256,6 +273,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
     setKeywordDraft("");
     setCategory(null);
     setFoundPage(0);
+    setSamplePage(0);
     setPhoto(undefined);
     setImageResult(undefined);
     setPhotoValidation("");
@@ -277,6 +295,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   function changeNeighborhood(value: string) {
     const isRegion = value.startsWith(regionPrefix);
     setFoundPage(0);
+    setSamplePage(0);
     setRequest({ filters: {
       ...filters,
       region: isRegion ? value.slice(regionPrefix.length) : "",
@@ -287,6 +306,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
   function changeCategory(group: CategoryGroup | null) {
     setCategory(group);
     setFoundPage(0);
+    setSamplePage(0);
   }
 
   function changeFoundPage(page: number) {
@@ -365,9 +385,9 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
             </div>
             <div className={styles.resultsTools}>
               {hasFilters && <button type="button" onClick={reset}>초기화</button>}
-              <span role="status">{!foundLoginRequired && (!loadingItems || items.length > 0) && (
-                !photo && (nextFoundPage || foundPage > 0) ? `${items.length}건 표시` : `총 ${items.length}건`
-              )}</span>
+              {showCount && <span role="status">
+                {partialCount ? `공개 글 ${items.length}건 표시` : `총 ${items.length}건`}
+              </span>}
             </div>
           </div>
           {locationsError && <p className={styles.locationError} role="alert">
@@ -398,7 +418,7 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
                 <p>내 습득글의 사진으로 검색하려면 로그인해 주세요.</p>
                 <Link className="secondary-button" href="/login">로그인</Link>
               </div>}
-              {!loadingItems && !searchFailed && !foundLoginRequired && items.length === 0 && <div className={styles.resultMessage} role="status">
+              {!loadingItems && !searchFailed && !foundLoginRequired && !hasExamples && items.length === 0 && <div className={styles.resultMessage} role="status">
                 <p>{photo ? "조건에 맞는 사진이 있는 게시글이 없어요." : hasFilters ? "조건에 맞는 게시글이 없어요."
                   : view === "found" ? "등록된 공개 습득글이 없어요." : "등록된 공개 게시글이 없어요."}</p>
                 {hasFilters && <button type="button" className="secondary-button" onClick={reset}>검색·필터 초기화</button>}
@@ -418,6 +438,10 @@ export function LostExplorer({ initialItems, initialFoundItems, date, view }: {
                   <button className="secondary-button" type="button" disabled={!nextFoundPage || loadingItems}
                     onClick={() => changeFoundPage(foundPage + 1)}>다음</button>
                 </nav>
+              )}
+              {examples && hasExamples && (
+                <ExampleBoard examples={examples} page={samplePage} onPage={setSamplePage}
+                  disabled={locationsLoading || locationsError} />
               )}
             </div>
             {showRail && (

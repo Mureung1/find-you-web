@@ -6,7 +6,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { useLocations } from "@/hooks/use-locations";
 import { useSession } from "@/hooks/use-session";
 import { categories, requestApi } from "@/lib/find-you";
-import { claimLabels, type Claim, type OwnedItem } from "@/lib/management";
+import { claimLabels, uploadFoundPhoto, type Claim, type OwnedItem } from "@/lib/management";
 import { NeighborhoodPicker } from "./neighborhood-picker";
 import { PrivatePhotos } from "./private-photos";
 import { CategorySelect } from "./select-fields";
@@ -125,7 +125,7 @@ function ItemCard({ item, reload }: { item: OwnedItem; reload: () => void }) {
       return;
     }
     void change(async () => {
-      await requestApi(path + "/photos", { method: "POST", headers: { "Content-Type": file.type }, body: file });
+      await uploadFoundPhoto(item.item_id, file);
       form.reset();
     });
   }

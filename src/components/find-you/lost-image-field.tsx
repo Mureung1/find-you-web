@@ -52,7 +52,7 @@ export function LostImageField({
   return (
     <section className={styles.field} aria-labelledby="lost-image-heading">
       <h2 id="lost-image-heading">게시글 이미지 <span>선택</span></h2>
-      <PhotoDescriptionField showCaptureDate pending={pending} analysisEnabled={analysisEnabled}
+      <PhotoDescriptionField mode="lost" pending={pending} analysisEnabled={analysisEnabled}
         onPendingChange={onPendingChange} onAnalysis={onAnalysis}
         onPhotoSelected={(file) => pickImage(file, "uploaded")} />
       {image?.kind !== "uploaded" && (

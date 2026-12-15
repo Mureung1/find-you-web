@@ -1,4 +1,12 @@
-import type { Category, LostImageKind } from "./find-you";
+import { requestApi, type Category, type LostImageKind } from "./find-you";
+
+export function uploadFoundPhoto(itemId: string, file: File) {
+  return requestApi<{ position: number }>(`my/items/${encodeURIComponent(itemId)}/photos`, {
+    method: "POST",
+    headers: { "Content-Type": file.type },
+    body: file,
+  });
+}
 
 export type ClaimQuery = { category: string; features: string } & (
   { location_id: string; region?: never } | { region: string; location_id?: never }

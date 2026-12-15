@@ -7,7 +7,7 @@ import { useLocations } from "@/hooks/use-locations";
 import { useNeighborhoodPosition } from "@/hooks/use-neighborhood-position";
 import { useSession } from "@/hooks/use-session";
 import { ApiError, foundItemPath, lostItemPath, postApi, requestApi } from "@/lib/find-you";
-import type { ClaimQuery } from "@/lib/management";
+import { uploadFoundPhoto, type ClaimQuery } from "@/lib/management";
 import { ClaimForm } from "./claim-form";
 import { type LostImage, LostImageField } from "./lost-image-field";
 import { NeighborhoodPicker, regionPrefix } from "./neighborhood-picker";
@@ -21,7 +21,14 @@ const modes = {
   match: { title: "특징으로 찾기", icon: LocateFixed, intro: "분실한 지역과 물건 종류, 기억나는 특징으로 후보를 찾아보세요. 동을 모르면 시·군·구 전체를 선택할 수 있어요.", endpoint: "candidates/check" },
 };
 
-type Outcome = { message: string; candidate?: boolean; query?: ClaimQuery; itemId?: string; published?: boolean };
+type Outcome = {
+  message: string;
+  candidate?: boolean;
+  query?: ClaimQuery;
+  itemId?: string;
+  published?: boolean;
+  photoError?: string;
+};
 type ItemField = { value: string; fromPhoto?: boolean };
 type AutoFields = { category: ItemField; title: ItemField; eventDate: ItemField };
 
@@ -43,6 +50,7 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
   });
   const [photoPending, setPhotoPending] = useState(false);
   const [lostImage, setLostImage] = useState<LostImage>();
+  const [foundPhoto, setFoundPhoto] = useState<File>();
   const [publishConsent, setPublishConsent] = useState(false);
   const [featuresInput, setFeaturesInput] = useState("");
   const isMatch = mode === "match";
@@ -134,10 +142,22 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
           body: lostImage.file,
         }) : await postApi<{ item_id: string }>(settings.endpoint,
           isLost ? { ...details, description } : { ...details, features });
-        setOutcome({
+        const saved: Outcome = {
           itemId: result.item_id, published: consent,
           message: consent ? `‘${boardName}’ 게시판에 글을 올렸어요.` : "비공개로 등록했어요.",
-        });
+        };
+        if (mode === "found" && foundPhoto) {
+          // The post already exists. A failed upload must not resubmit the registration.
+          try {
+            await uploadFoundPhoto(result.item_id, foundPhoto);
+            saved.message += " 사진은 비공개로 저장했어요.";
+          } catch (failure) {
+            saved.photoError = failure instanceof ApiError && failure.status < 500
+              ? `사진을 저장하지 못했어요. ${failure.message} 내 글에서 사진을 추가해 주세요.`
+              : "사진 저장 여부를 확인할 수 없어요. 내 글에서 사진을 확인해 주세요.";
+          }
+        }
+        setOutcome(saved);
       }
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
@@ -175,9 +195,10 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
         <section className="form-panel completion" role="status">
           <CircleCheck size={31} aria-hidden />
           <p>{outcome.message}</p>
+          {outcome.photoError && <p className="input-error" role="alert">{outcome.photoError}</p>}
           <div className="form-actions">
             {session?.user && outcome.itemId && <Link className="primary-button" href={`/my-items#${outcome.itemId}`}>
-              {isLost ? "내 글 보기" : "내 글에서 사진 추가"}
+              {isLost || foundPhoto ? "내 글 보기" : "내 글에서 사진 추가"}
             </Link>}
             <Link href={outcome.published && outcome.itemId
               ? (isLost ? lostItemPath(outcome.itemId) : foundItemPath(outcome.itemId)) : boardUrl} className="secondary-button">
@@ -188,8 +209,10 @@ export function ItemForm({ mode }: { mode: keyof typeof modes }) {
       ) : (
         <form className="form-panel" onSubmit={submit} onChange={() => { setError(""); setOutcome(undefined); }} aria-busy={busy}>
           <fieldset className="form-fields" disabled={busy}>
-            {mode === "found" && session?.photo_description_available && (
-              <PhotoDescriptionField showCaptureDate={false} pending={photoPending} onPendingChange={setPhotoPending}
+            {mode === "found" && (session?.user || session?.photo_description_available) && (
+              <PhotoDescriptionField mode="found" pending={photoPending} onPendingChange={setPhotoPending}
+                analysisEnabled={session.photo_description_available}
+                onPhotoSelected={session.user ? setFoundPhoto : undefined}
                 onAnalysis={applyPhotoAnalysis} onUseDescription={addPhotoDescription} />
             )}
             <div className="field-grid">

@@ -29,7 +29,7 @@ class ChatSummary(BaseModel):
     public_item_id: str | None
     public_item_kind: Literal["lost", "found"] | None
     item_title: str
-    peer_name: str
+    peer_name: str | None
     can_send: bool
     item_kind: Literal["lost", "found"] | None
     item_status: Literal["searching", "held", "returned"] | None
@@ -65,7 +65,7 @@ ChatPostColumn = Literal["item_id", "reference_item_id", "gallery_id"]
 CHAT_SUMMARY_QUERY = f"""
     SELECT c.chat_id, c.item_title, c.updated_at,
            CASE WHEN c.gallery_id IS NOT NULL AND c.visitor_id = :actor
-                THEN '게시판 담당자' ELSE peer.display_name END AS peer_name,
+                THEN NULL ELSE peer.display_name END AS peer_name,
            i.item_id IS NOT NULL OR public_reference.item_id IS NOT NULL OR g.item_id IS NOT NULL AS can_send,
            COALESCE(i.kind, g.kind, CASE WHEN c.reference_item_id IS NOT NULL THEN 'found' END) AS item_kind,
            i.status AS item_status,

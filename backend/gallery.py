@@ -45,7 +45,7 @@ def recipient(db: Connection) -> str:
         return owner
     # Keep messages sent before the first login in a reserved, non-login account.
     db.execute(
-        """INSERT INTO users (user_id, google_sub, display_name) VALUES (?, ?, '게시판 담당자')
+        """INSERT INTO users (user_id, google_sub, display_name) VALUES (?, ?, 'Find you')
            ON CONFLICT(google_sub) DO NOTHING""",
         (str(uuid4()), PENDING_SUBJECT),
     )

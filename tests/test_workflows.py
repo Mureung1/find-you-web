@@ -115,7 +115,7 @@ class LiveAPI(unittest.TestCase):
         history = "/api/chats/" + room["chat_id"]
         self.request(history, actor="contact", code=404)
         self.request(history, actor="buyer2", code=404)
-        self.assertEqual(self.request(history, actor="buyer1")["chat"]["peer_name"], "게시판 담당자")
+        self.assertIsNone(self.request(history, actor="buyer1")["chat"]["peer_name"])
 
         claims = {"sub": "contact", "name": "담당자", "email": "board-test@gmail.com", "email_verified": True}
         digest = pbkdf2_hmac("sha256", claims["email"].encode(), gallery.CONTACT_SALT, 600_000).hex()
@@ -131,6 +131,8 @@ class LiveAPI(unittest.TestCase):
         self.assertTrue(self.request("/api/auth/session", actor="contact")["user"]["is_gallery_contact"])
         self.request(path, actor="contact", code=409)
         inbox, = self.request("/api/chats", actor="contact")
+        self.assertEqual(inbox["peer_name"], "buyer1")
+        self.assertIsNone(self.request("/api/chats", actor="buyer1")[0]["peer_name"])
         self.assertEqual((inbox["public_item_kind"], inbox["public_item_id"]), ("found", "photo-01"))
         self.assertIsNone(inbox["completion"])
         reply = {"body": "확인해 볼게요.", "client_id": str(uuid4())}

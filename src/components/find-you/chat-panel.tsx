@@ -4,7 +4,6 @@ import { ArrowLeft, MessageCircle } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "@/hooks/use-session";
-import { exampleDetail } from "@/lib/example-catalog";
 import { ApiError, foundItemPath, lostItemPath, postApi, requestApi } from "@/lib/find-you";
 import { ChatComposer } from "./chat-composer";
 import styles from "./chat-panel.module.css";
@@ -14,7 +13,7 @@ type ChatSummary = {
   public_item_id: string | null;
   public_item_kind: "lost" | "found" | null;
   item_title: string;
-  peer_name: string;
+  peer_name: string | null;
   can_send: boolean;
   item_kind: "lost" | "found" | null;
   item_status: "searching" | "held" | "returned" | null;
@@ -25,12 +24,6 @@ type ChatSummary = {
 
 type Message = { message_id: number; body: string; mine: boolean; created_at: string };
 type History = { chat: ChatSummary; messages: Message[]; has_older: boolean };
-
-function peerLabel(chat: ChatSummary, isContact?: boolean) {
-  if (!isContact && chat.public_item_kind && chat.public_item_id &&
-      exampleDetail(chat.public_item_kind, chat.public_item_id)) return null;
-  return chat.peer_name;
-}
 
 const seoulTime = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
@@ -92,7 +85,7 @@ export function ChatInbox() {
               </div>}
               {!!chats?.length && <ul className={styles.inbox}>
                 {chats.map((chat) => {
-                  const peer = peerLabel(chat, session.user?.is_gallery_contact);
+                  const peer = chat.peer_name;
                   return (
                     <li key={chat.chat_id}>
                       <Link href={`/chat/${encodeURIComponent(chat.chat_id)}`} className={styles.thread}>
@@ -189,7 +182,7 @@ export function ChatRoom({ chatId }: { chatId: string }) {
   }
 
   const chat = history?.chat;
-  const peer = chat && peerLabel(chat, session?.user?.is_gallery_contact);
+  const peer = chat?.peer_name;
   const completedLabel = chat?.item_kind === "found" ? "반환 완료" : "찾음 완료";
   const statusLabel = chat?.item_status === "returned" ? completedLabel
     : chat?.item_status === "held" ? "보관 중" : chat?.item_status === "searching" ? "찾는 중" : null;

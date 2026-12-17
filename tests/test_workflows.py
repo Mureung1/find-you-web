@@ -106,7 +106,8 @@ class LiveAPI(unittest.TestCase):
         path = "/api/found-items/photo-01/chat"
         self.request(path, code=401)
         self.request("/api/lost-items/photo-01/chat", actor="buyer1", code=404)
-        self.request("/api/found-items/photo-99/chat", actor="buyer1", code=404)
+        self.request("/api/found-items/photo-9999/chat", actor="buyer1", code=404)
+        self.assertEqual(self.request("/api/lost-items/photo-184/chat", actor="buyer1"), {"chat_id": None})
         self.assertEqual(self.request(path, actor="buyer1"), {"chat_id": None})
         message = {"body": "우산을 찾고 있습니다.", "client_id": str(uuid4())}
         self.request(path, method="POST", body=message, actor="buyer1", origin="https://other.test", code=403)

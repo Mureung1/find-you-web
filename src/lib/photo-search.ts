@@ -37,6 +37,19 @@ function encode(pixels: Uint8ClampedArray, signal: AbortSignal, progress: (value
   });
 }
 
+// Match the indexer's 20th percentile of brightness in the center of the image.
+function centerShade(input: Uint8ClampedArray) {
+  const histogram = new Uint16Array(256);
+  for (let y = 45; y < 179; y++) {
+    for (let x = 45; x < 179; x++) {
+      const i = (224 * y + x) * 4;
+      histogram[(77 * input[i] + 150 * input[i + 1] + 29 * input[i + 2]) >> 8]++;
+    }
+  }
+  let count = 0;
+  return histogram.findIndex(n => (count += n) > 134 * 134 / 5);
+}
+
 export async function rankPhotos(url: string, signal: AbortSignal, progress: (value: number) => void) {
   const image = new Image();
   image.src = url;
@@ -52,6 +65,7 @@ export async function rankPhotos(url: string, signal: AbortSignal, progress: (va
   const w = image.naturalWidth * ratio, h = image.naturalHeight * ratio;
   ctx.drawImage(image, (224 - w) / 2, (224 - h) / 2, w, h);
   const input = ctx.getImageData(0, 0, 224, 224).data;
+  const shade = centerShade(input);
   const vector = await encode(input, signal, progress).catch(() => null);
   signal.throwIfAborted();
   const colors = Array<number>(64).fill(0);
@@ -64,7 +78,7 @@ export async function rankPhotos(url: string, signal: AbortSignal, progress: (va
   }
   const response = await fetch("/photo-match", {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(vector ? { vector } : { colors }),
+    body: JSON.stringify(vector ? { vector, shade } : { colors }),
   });
   if (!response.ok) throw new Error("Photo comparison failed");
   return { order: await response.json() as string[], ai: Boolean(vector) };

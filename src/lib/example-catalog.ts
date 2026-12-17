@@ -47,6 +47,7 @@ function hash(text: string) {
 
 function normalize(text: string) {
   return text.normalize("NFKC").toLowerCase()
+    .replace(/(?:헤드|해드)\s*(?:셋|폰)|headphones?|headset/g, "헤드폰")
     .replace(/검은색?|검정색?|블랙|black|흑색/g, "검정색")
     .replace(/하얀색?|화이트|white|아이보리/g, "흰색")
     .replace(/파랑색?|블루(?!투스)|blue/g, "파란색")
@@ -69,9 +70,11 @@ const posts = (gallery as Omit<ExamplePost, "place" | "date">[]).map(item => {
     description: item.kind === "lost" ? scene[1] : scene[2],
   };
 });
+const postsById = new Map(posts.map(post => [post.id, post]));
 
 export function exampleDetail(kind: ExampleKind, id: string) {
-  return posts.find(post => post.kind === kind && post.id === id);
+  const post = postsById.get(id);
+  return post?.kind === kind ? post : undefined;
 }
 
 type Filters = { q: string; region: string; location_id: string };
@@ -81,12 +84,13 @@ export function examplePage(
   filters: Filters = { q: "", region: "", location_id: "" }, selected?: Category[], order?: string[],
 ): ExamplePage {
   const words = normalize(filters.q).trim().split(/\s+/).filter(Boolean);
-  const ranked = order ? order.flatMap(id => posts.filter(p => p.id === id)) : posts;
+  const ranked = order ? order.map(id => postsById.get(id)).filter(post => post !== undefined) : posts;
   const matches = ranked.filter(post => {
     if (view !== "all" && post.kind !== view) return false;
     if (selected && !selected.includes(post.category)) return false;
     if (filters.location_id && filters.location_id !== post.location.location_id) return false;
     if (filters.region && filters.region !== post.location.region) return false;
+    if (!words.length) return true;
     const text = normalize([post.color, post.name, categories[post.category].label,
       post.location.region, post.location.dong, post.place].join(""));
     return words.every(word => text.includes(word));

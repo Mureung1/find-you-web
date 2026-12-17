@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from asyncio import Semaphore
 from base64 import b64decode
 from binascii import Error as Base64Error
@@ -20,7 +21,7 @@ from google.auth.exceptions import GoogleAuthError
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, chat, claims, management, matching
+from . import auth, chat, claims, gallery, management, matching
 from .db import found_catalog_items, initialize, public_data_published, public_lost_item, public_lost_items
 from .dependencies import DB, require_candidate_scope, require_location
 from .images import demo_found_thumbnail, photo_response, public_data_thumbnail, read_uploaded_photo
@@ -90,6 +91,8 @@ def auth_session(request: Request, db: DB) -> dict:
     login = request.app.state.google_login
     user = auth.session_user(request, db)
     account = {**dict(user), "is_admin": auth.is_admin(request, user["user_id"])} if user else None
+    if account and gallery.contact_id(db) == account["user_id"]:
+        account["is_gallery_contact"] = True
     return {
         "google_client_id": login.client_id if login else None,
         "origin": auth.session_origin(request),
@@ -97,6 +100,7 @@ def auth_session(request: Request, db: DB) -> dict:
         "demo_mode": request.app.state.demo_mode,
         "photo_description_available": request.app.state.photo_describer is not None,
         "public_found_image_search_available": public_data_published(db),
+        "gallery_chat_available": login is not None,
     }
 
 
@@ -108,12 +112,16 @@ async def google_login(request: Request, db: DB) -> RedirectResponse:
     credential = await auth.google_credential(request)
     headers = {"Cache-Control": "no-store"}
     try:
-        subject, name = await run_in_threadpool(auth.verify_google_identity, credential, login.client_id)
+        subject, name, gallery_contact = await run_in_threadpool(auth.verify_google_identity, credential, login.client_id)
     except (ValueError, GoogleAuthError):
         return RedirectResponse("/login?error=google", status_code=303, headers=headers)
 
-    token = auth.start_session(db, subject, name, request.cookies.get(auth.SESSION_COOKIE))
-    response = RedirectResponse("/", status_code=303, headers=headers)
+    token = auth.start_session(db, subject, name, request.cookies.get(auth.SESSION_COOKIE), gallery_contact=gallery_contact)
+    post = request.cookies.get("find_you_post", "")
+    destination = post if re.fullmatch(r"/(?:lost|found)/[a-zA-Z0-9_-]{1,120}", post) else "/"
+    response = RedirectResponse(destination, status_code=303, headers=headers)
+    if post:
+        response.delete_cookie("find_you_post", path="/api/auth/google", secure=login.secure_cookie)
     response.set_cookie(
         auth.SESSION_COOKIE, token, max_age=auth.SESSION_SECONDS,
         httponly=True, secure=login.secure_cookie, samesite="lax",

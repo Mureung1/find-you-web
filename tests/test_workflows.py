@@ -1,6 +1,7 @@
 import json
 import socket
 import unittest
+from hashlib import pbkdf2_hmac
 from base64 import b64encode
 from contextlib import closing
 from io import BytesIO
@@ -17,7 +18,7 @@ from uuid import uuid4
 import uvicorn
 from PIL import ExifTags, Image
 
-from backend import auth
+from backend import auth, gallery
 from backend.db import connect, initialize
 from backend.models import Category, PhotoDescription
 from backend.team_data import evaluate_dataset, import_dataset
@@ -96,6 +97,52 @@ class LiveAPI(unittest.TestCase):
                 self.assertIn("no-store", response.headers.get("Cache-Control", ""))
                 return json.loads(content)
             return content, response.headers
+
+    def test_gallery_inbox_accepts_only_verified_contact_and_keeps_visitors_separate(self):
+        self.assertTrue(self.request("/api/auth/session")["gallery_chat_available"])
+        with closing(connect(self.db_path)) as db:
+            for role in ("buyer1", "buyer2", "contact", "unrelated"):
+                self.tokens[role] = auth.start_session(db, role, role, None)
+        path = "/api/found-items/photo-01/chat"
+        self.request(path, code=401)
+        self.request("/api/lost-items/photo-01/chat", actor="buyer1", code=404)
+        self.request("/api/found-items/photo-99/chat", actor="buyer1", code=404)
+        self.assertEqual(self.request(path, actor="buyer1"), {"chat_id": None})
+        message = {"body": "우산을 찾고 있습니다.", "client_id": str(uuid4())}
+        self.request(path, method="POST", body=message, actor="buyer1", origin="https://other.test", code=403)
+        room = self.request(path, method="POST", body=message, actor="buyer1", code=201)
+        self.assertEqual(self.request(path, method="POST", body=message, actor="buyer1", code=201), room)
+        history = "/api/chats/" + room["chat_id"]
+        self.request(history, actor="contact", code=404)
+        self.request(history, actor="buyer2", code=404)
+        self.assertEqual(self.request(history, actor="buyer1")["chat"]["peer_name"], "게시판 담당자")
+
+        claims = {"sub": "contact", "name": "담당자", "email": "board-test@gmail.com", "email_verified": True}
+        digest = pbkdf2_hmac("sha256", claims["email"].encode(), gallery.CONTACT_SALT, 600_000).hex()
+        with patch.object(gallery, "CONTACT_KEY", digest), patch.object(auth, "verify_oauth2_token", return_value=claims):
+            self.assertFalse(gallery.matches_contact({**claims, "email_verified": False}))
+            self.assertFalse(gallery.matches_contact({**claims, "email": "unrelated@gmail.com"}))
+            subject, name, verified = auth.verify_google_identity("mock-credential", "client")
+        self.assertTrue(verified)
+        with closing(connect(self.db_path)) as db:
+            self.tokens["contact"] = auth.start_session(db, subject, name, None, gallery_contact=verified)
+            self.tokens["unrelated"] = auth.start_session(db, "unrelated", "other", None, gallery_contact=True)
+        self.request(history, actor="unrelated", code=404)
+        self.assertTrue(self.request("/api/auth/session", actor="contact")["user"]["is_gallery_contact"])
+        self.request(path, actor="contact", code=409)
+        inbox, = self.request("/api/chats", actor="contact")
+        self.assertEqual((inbox["public_item_kind"], inbox["public_item_id"]), ("found", "photo-01"))
+        self.assertIsNone(inbox["completion"])
+        reply = {"body": "확인해 볼게요.", "client_id": str(uuid4())}
+        self.request(history + "/messages", actor="contact", method="POST", body=reply, code=201)
+        received = self.request(history, actor="buyer1")["messages"]
+        self.assertEqual([row["mine"] for row in received], [True, False])
+        self.assertEqual(received[-1]["body"], reply["body"])
+        second = self.request(path, method="POST", body=message, actor="buyer2", code=201)
+        self.assertNotEqual(room, second)
+        self.request(history, actor="buyer2", code=404)
+        self.request("/api/lost-items/photo-02/chat", actor="buyer1", method="POST", body=reply, code=201)
+        self.assertEqual(len(self.request("/api/chats", actor="contact")), 3)
 
     def test_photo_description_uses_registration_access_and_does_not_save_photo(self):
         path = "/api/photo-description"

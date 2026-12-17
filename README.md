@@ -52,7 +52,7 @@ $env:FIND_YOU_GOOGLE_CLIENT_ID = '발급받은 웹용 Client ID'
 
 ## 등록 사진으로 설명 만들기
 
-발표용 사진 검색은 아래의 서버 모델 설정 없이 쓸 수 있습니다. 홈의 **예시 사진으로 검색**은 검색 목록에 들어 있지 않은 검정색 헤드폰 사진을 사용합니다. **사진 저장**으로 테스트 파일을 받을 수 있습니다. 처음 검색할 때 브라우저가 모델과 실행 파일 약 101MB를 내려받아 캐시합니다. 예시 글 32건만 이 모델로 비교합니다. [시연용 사진 검색 계약](docs/matching-contract.md#브라우저-사진-검색-시연)
+상단 검색창의 카메라 버튼에서 사진을 선택하면 브라우저가 모델과 실행 파일 약 101MB를 처음 한 번 내려받아 캐시합니다. 경찰청 사진을 바탕으로 구성한 글 32건을 이 모델로 비교합니다. [사진 검색 계약](docs/matching-contract.md#브라우저-사진-검색)
 
 모델은 같은 저장소의 `photo-model-int8` 브랜치에 별도로 보관합니다. 로컬에서 재생성하려면 Python 환경에 numpy, onnx, safetensors를 설치하고 `python scripts/export-photo-model.py temp/team-photo-model/open_clip_model.safetensors temp/vision-assets`를 실행합니다. 이 스크립트는 이미지 인코더의 가중치를 INT8로 변환해 11개 파일로 나눕니다.
 
@@ -90,6 +90,8 @@ $env:FIND_YOU_PHOTO_MODEL_PATH = (Resolve-Path 'temp/team-photo-model').Path
 `src/`에는 Next.js App Router·TypeScript·Tailwind 화면이, `backend/`에는 FastAPI·SQLite와 텍스트 기반 매칭이 있습니다. 팀 데이터 형식과 평가 방법은 [매칭 모듈 계약](docs/matching-contract.md)에 정리했습니다.
 
 ## 담당자 권한
+
+사진 게시판 32건의 1:1 문의는 지정된 Google 계정으로 로그인한 뒤 **채팅** 메뉴에서 받습니다. 로그인 전에 도착한 문의도 같은 DB에 보관돼 있으면 함께 표시됩니다. 이 계정에는 소유 확인 검토 권한이 자동으로 부여되지 않습니다. 일반 회원 글은 작성자가 직접 답장합니다. 서버를 재시작한 뒤에도 메시지를 유지하려면 SQLite 파일이 영구 저장소에 있어야 합니다.
 
 담당자가 Google 계정으로 로그인한 뒤 같은 주소의 `/api/auth/session`을 열어 자신의 `user.user_id` 값을 확인합니다. FastAPI 환경 변수 `FIND_YOU_ADMIN_USER_IDS`에 해당 값을 넣고 API를 재시작합니다. 여러 담당자는 쉼표로 구분합니다. 배포 환경에서는 해당 환경에서 발급된 ID를 등록합니다.
 

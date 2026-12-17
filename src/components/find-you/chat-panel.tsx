@@ -73,6 +73,7 @@ export function ChatInbox() {
   return (
     <main className={`shell ${styles.page}`}>
       <h1><MessageCircle size={25} aria-hidden />채팅</h1>
+      {session?.user?.is_gallery_contact && <p>이 계정으로 게시판 담당자 문의를 받고 있어요.</p>}
       <section className={styles.panel} aria-label="채팅 목록">
         {session === undefined ? <p className={styles.empty} role="status">로그인 상태를 확인하고 있어요.</p>
           : !session?.user || (error instanceof ApiError && error.status === 401) ? <SignIn />

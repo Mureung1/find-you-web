@@ -1,4 +1,4 @@
-import gallery from "./photo-gallery.json";
+import gallery from "../../backend/fixtures/photo-gallery.json";
 import { categories, type Category, type Location } from "./find-you";
 
 export type ExampleKind = "lost" | "found";

@@ -85,6 +85,12 @@ export function GoogleLoginPanel({ googleError, postPath }: { googleError: boole
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
 
+  useEffect(() => {
+    // The Google redirect posts to the API, so keep the return path scoped to that callback.
+    const policy = location.protocol === "https:" ? "SameSite=None; Secure" : "SameSite=Lax";
+    document.cookie = `find_you_post=${postPath ?? ""}; Path=/api/auth/google; Max-Age=${postPath ? 600 : 0}; ${policy}`;
+  }, [postPath]);
+
   async function logout() {
     setLogoutPending(true);
     setLogoutError(false);

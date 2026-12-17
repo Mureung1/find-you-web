@@ -8,7 +8,9 @@ import { useSession } from "@/hooks/use-session";
 import { ApiError, foundItemPath, lostItemPath, postApi, requestApi } from "@/lib/find-you";
 import { ChatComposer } from "./chat-composer";
 
-export function PostChatButton({ itemId, kind, isAuthor }: { itemId: string; kind: "lost" | "found"; isAuthor?: boolean }) {
+export function PostChatButton({ itemId, kind, isAuthor, managed }: {
+  itemId: string; kind: "lost" | "found"; isAuthor?: boolean; managed?: boolean;
+}) {
   const router = useRouter();
   const session = useSession();
   const [pending, setPending] = useState(false);
@@ -39,9 +41,15 @@ export function PostChatButton({ itemId, kind, isAuthor }: { itemId: string; kin
   }
 
   if (session === undefined) return <p role="status">로그인 상태를 확인하고 있어요.</p>;
+  if (managed && session && !session.gallery_chat_available) {
+    return <p role="status">채팅 연결을 준비하고 있어요. 잠시 후 다시 열어 주세요.</p>;
+  }
   const post = kind === "found" ? foundItemPath(itemId) : lostItemPath(itemId);
   if (!session?.user) return <Link className="primary-button" href={`/login?post=${encodeURIComponent(post)}`}>
     <MessageCircle size={18} aria-hidden />채팅하기
+  </Link>;
+  if (managed && session.user.is_gallery_contact) return <Link className="primary-button" href="/chat">
+    <MessageCircle size={18} aria-hidden />문의 확인하기
   </Link>;
   if (isAuthor) return <Link className="primary-button" href="/chat">
     <MessageCircle size={18} aria-hidden />채팅하기

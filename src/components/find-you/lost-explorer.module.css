@@ -81,67 +81,14 @@
   color: var(--primary);
 }
 
-.photoTools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: .4rem .7rem;
-  margin-top: 1rem;
-  color: var(--teal-dark);
-}
-
-.photoTools button, .photoTools a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: .4rem;
-  min-height: 2.75rem;
-  font-size: .88rem;
-  font-weight: 700;
-}
-
-.photoTools button {
-  border-radius: .75rem;
-  background: var(--teal-soft);
-  padding: .3rem .8rem;
-}
-
-.photoTools button:hover {
-  box-shadow: inset 0 0 0 1px var(--primary);
-}
-
-.photoTools img {
-  border-radius: .45rem;
-  object-fit: cover;
-}
-
-.photoTools small, .photoCredit {
+.photoCredit {
+  margin-top: 1.25rem;
   color: var(--ink-muted);
   font-size: .79rem;
 }
 
-.photoCredit {
-  margin-top: 1.25rem;
-}
-
-.photoCredit a, .photoTools a:hover {
+.photoCredit a {
   text-decoration: underline;
-}
-
-@media (max-width: 610px) {
-  .photoTools {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: .2rem .4rem;
-  }
-  .photoTools button, .photoTools a {
-    padding-inline: .4rem;
-    font-size: .8rem;
-  }
-  .photoTools small {
-    text-align: right;
-    font-size: .72rem;
-  }
 }
 
 .imageSearchSummary + button {
@@ -285,29 +232,6 @@
 
 .examples:not(:first-child) {
   margin-top: 1.5rem;
-}
-
-.examples summary {
-  display: flex;
-  align-items: center;
-  gap: .4rem;
-  width: fit-content;
-  margin-bottom: .7rem;
-  color: var(--ink-muted);
-  font-size: .9rem;
-  font-weight: 700;
-  cursor: pointer;
-  scroll-margin-top: 7rem;
-}
-
-.examples summary strong {
-  margin-left: .2rem;
-  color: var(--teal-dark);
-  font-variant-numeric: tabular-nums;
-}
-
-.examples:not([open]) summary svg {
-  transform: rotate(-90deg);
 }
 
 .examples .cardMeta {

@@ -14,6 +14,8 @@ from fastapi import HTTPException, Request
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.id_token import verify_oauth2_token
 
+from . import gallery
+
 
 SESSION_COOKIE = "find_you_session"
 SESSION_SECONDS = 7 * 24 * 60 * 60
@@ -71,21 +73,23 @@ async def google_credential(request: Request) -> str:
     return credential
 
 
-def verify_google_identity(credential: str, client_id: str) -> tuple[str, str]:
+def verify_google_identity(credential: str, client_id: str) -> tuple[str, str, bool]:
     claims = verify_oauth2_token(credential, partial(GoogleRequest(), timeout=5), audience=client_id)
     subject = claims.get("sub")
-    if not isinstance(subject, str) or not subject:
+    if not isinstance(subject, str) or not subject or subject.startswith(REFERENCE_AUTHOR_PREFIX):
         raise ValueError("Missing Google account identifier")
     name = claims.get("name")
     display_name = name.strip()[:100] if isinstance(name, str) else ""
-    return subject, display_name or "Google 사용자"
+    return subject, display_name or "Google 사용자", gallery.matches_contact(claims)
 
 
 def session_hash(token: str) -> str:
     return sha256(token.encode()).hexdigest()
 
 
-def start_session(db: sqlite3.Connection, subject: str, name: str, old_token: str | None) -> str:
+def start_session(
+    db: sqlite3.Connection, subject: str, name: str, old_token: str | None, *, gallery_contact: bool = False,
+) -> str:
     now = int(time())
     token = token_urlsafe(32)
     with db:
@@ -97,6 +101,8 @@ def start_session(db: sqlite3.Connection, subject: str, name: str, old_token: st
             """,
             (str(uuid4()), subject, name),
         ).fetchone()["user_id"]
+        if gallery_contact:
+            gallery.bind_contact(db, user_id)
         db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
         if old_token:
             end_session(db, old_token)

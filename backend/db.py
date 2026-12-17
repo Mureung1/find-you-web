@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .models import CATEGORY_LABELS, Category
+from .gallery import initialize_gallery
 from .neighborhoods import seed_neighborhoods
 from .search_normalization import normalize_catalog_text, normalize_text
 from .seed import DEMO_LOST_POSTS, migrate_demo_locations, seed_demo
@@ -83,6 +84,18 @@ CREATE TABLE IF NOT EXISTS lost_item_images (
     item_id TEXT PRIMARY KEY NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK (kind IN ('uploaded', 'illustration')),
     content BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gallery_contacts (
+    contact_key TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(user_id)
+);
+
+CREATE TABLE IF NOT EXISTS gallery_posts (
+    item_id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('found', 'lost')),
+    title TEXT NOT NULL,
+    active INTEGER NOT NULL CHECK(active IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS chats (
@@ -247,6 +260,13 @@ def initialize(path: Path, *, with_demo: bool = True) -> None:
                 CHECK (reference_item_id IS NULL OR item_id IS NULL)
             """)
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS chats_by_reference ON chats(reference_item_id, visitor_id)")
+        if "gallery_id" not in chat_columns:
+            db.execute("""
+                ALTER TABLE chats ADD COLUMN gallery_id TEXT REFERENCES gallery_posts(item_id)
+                CHECK (gallery_id IS NULL OR (item_id IS NULL AND reference_item_id IS NULL))
+            """)
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS chats_by_gallery ON chats(gallery_id, visitor_id)")
+        initialize_gallery(db)
         photo_columns = {row["name"] for row in db.execute("PRAGMA table_info(reference_found_photos)")}
         if "clear_thumbnail" not in photo_columns:
             db.execute("""

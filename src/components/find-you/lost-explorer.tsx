@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Camera, ChevronDown, FileText, House, LocateFixed, MapPin, MessageCircle, Plus, Search, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
+import { Camera, ChevronDown, FileText, House, LocateFixed, MapPin, MessageCircle, Plus, Search, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -41,7 +41,7 @@ type SearchRequest = { filters: typeof defaults };
 type SearchResult<T> = { request?: SearchRequest; items: T[] | null };
 type CategoryGroup = (typeof categoryGroups)[number];
 type FoundSearchResult = SearchResult<FoundItem> & { category: CategoryGroup | null; page: number };
-type SearchPhoto = { file?: File; preview: string; includeUploads?: boolean };
+type SearchPhoto = { file: File; preview: string; includeUploads?: boolean };
 type ImageSearchResult = SearchResult<CatalogItem> & {
   photo: SearchPhoto; ownerId?: string; category: CategoryGroup | null; error?: string;
 };
@@ -177,7 +177,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
   }, [category, foundPage, photo, request, view]);
 
   useEffect(() => {
-    if (!photo?.includeUploads || !photo.file || (view === "found" && !canSearchFoundPhotos)) return;
+    if (!photo?.includeUploads || (view === "found" && !canSearchFoundPhotos)) return;
     const controller = new AbortController();
     const params = new URLSearchParams(Object.entries(request?.filters ?? defaults).filter(([, value]) => value));
     params.set("view", view);
@@ -209,7 +209,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
     });
     return () => {
       controller.abort();
-      if (preview.startsWith("blob:")) URL.revokeObjectURL(preview);
+      URL.revokeObjectURL(preview);
     };
   }, [photo?.preview]);
 
@@ -242,8 +242,8 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
     return examplePage(view, samplePage, filters, category?.categories, ranking?.order);
   }, [photo, ranking, request, category, initialExamples, view, samplePage, filters]);
   const hasExamples = Boolean(examples?.total);
-  const showCount = (!loadingItems || items.length > 0) && (!hasExamples || items.length > 0);
-  const partialCount = hasExamples || (!photo && (nextFoundPage || foundPage > 0));
+  const showCount = !loadingItems && !searchFailed;
+  const partialCount = !photo && (nextFoundPage || foundPage > 0);
   const suggestions = suggestedItemKeywords([
     ...(initialItems ?? []).map(item => item.title),
     ...(initialFoundItems ?? []).map(item => item.title),
@@ -275,15 +275,6 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
     setProgress(0);
     setPhoto({ file, preview: URL.createObjectURL(file) });
     applySearch(filters.q);
-  }
-
-  function tryExample() {
-    clearSearch(false);
-    setProgress(0);
-    setRanked(undefined);
-    setPhoto({ preview: "/images/test-headphones.jpg" });
-    results.current?.focus({ preventScroll: true });
-    results.current?.scrollIntoView({ block: "start" });
   }
 
   function removePhoto() {
@@ -351,7 +342,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
               enterKeyHint="search" placeholder="물건·동네 검색" onChange={(event) => setKeywordDraft(event.currentTarget.value)} />
             <button type="submit" aria-label="검색"><Search size={20} aria-hidden /></button>
             <button type="button" ref={imageButton} className={styles.imageSearchButton}
-              aria-label="사진으로 검색" title="사진으로 검색"
+              aria-label="사진으로 검색" title="사진으로 검색 · 처음 사용 시 약 101MB 다운로드"
               onClick={() => imageInput.current?.click()}><Camera size={19} aria-hidden /></button>
             <input ref={imageInput} type="file" hidden accept="image/jpeg,image/png,image/webp"
               aria-label="검색할 사진 선택" onChange={(event) => {
@@ -392,31 +383,18 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
               )}
             </div>
           </div>
-          {!photo && <div className={styles.photoTools}>
-            <button type="button" onClick={() => imageInput.current?.click()}>
-              <Camera size={18} aria-hidden />사진으로 검색
-            </button>
-            <button type="button" onClick={tryExample}>
-              <Image src="/images/test-headphones.jpg" width={32} height={32} alt="" unoptimized />
-              예시 사진으로 검색
-            </button>
-            <a href="/images/test-headphones.jpg" download="find-you-headphones.jpg" aria-label="헤드폰 사진 다운로드">
-              <Download size={16} aria-hidden />사진 저장
-            </a>
-            <small>첫 검색 시 약 101MB 다운로드 · Wi-Fi 권장</small>
-          </div>}
           {photoValidation && <p className={styles.locationError} role="alert">{photoValidation}</p>}
           {photo && <div className={styles.imageSearchSummary}>
             <Image src={photo.preview} alt="검색에 사용한 사진" width={42} height={42} unoptimized />
             <div>
-              <strong>{!ranking ? "사진 분석 중" : ranking.error ? "검색 오류" : ranking.ai ? "OpenCLIP 유사도순" : "AI를 불러오지 못해 색상으로 비교했어요"}</strong>
-              <span>{photo.file?.name ?? "검정색 헤드폰 · 예시 사진"}</span>
+              <strong>{!ranking ? "사진 분석 중" : ranking.error ? "검색 오류" : ranking.ai ? "비슷한 사진순" : "AI를 불러오지 못해 색상으로 비교했어요"}</strong>
+              <span>{photo.file.name}</span>
             </div>
             <button type="button" onClick={removePhoto} aria-label="검색 사진 제거"><X size={17} aria-hidden /></button>
           </div>}
           {photo?.file && !photo.includeUploads && (view !== "found" || canSearchFoundPhotos) && (
             <button className="text-button" type="button" onClick={() => setPhoto({ ...photo, includeUploads: true })}>
-              사진을 서버로 보내 실제 등록글도 검색
+              사진을 서버로 보내 회원 게시글도 검색
             </button>
           )}
           <div className={styles.toolbar}>
@@ -435,7 +413,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
             <div className={styles.resultsTools}>
               {hasFilters && <button type="button" onClick={reset}>초기화</button>}
               {showCount && <span role="status">
-                {partialCount ? `공개 글 ${items.length}건 표시` : `총 ${items.length}건`}
+                {partialCount ? `${items.length + (examples?.posts.length ?? 0)}건 표시` : `총 ${items.length + (examples?.total ?? 0)}건`}
               </span>}
             </div>
           </div>
@@ -458,7 +436,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
             <div aria-busy={loadingItems}>
               {loadingItems && items.length === 0 && <p className={styles.resultMessage} role="status">
                 {!photo ? "게시글을 불러오는 중입니다." : ranking ? "등록글을 검색하고 있어요…"
-                  : progress === 100 ? "기기에서 사진을 분석하고 있어요…" : `OpenCLIP 준비 중 · ${progress}%`}
+                  : progress === 100 ? "기기에서 사진을 분석하고 있어요…" : `사진 분석 준비 중 · ${progress}%`}
               </p>}
               {searchFailed && <div className={styles.resultMessage} role="alert">
                 <p>{ranking?.error ? "사진을 읽거나 비교할 수 없어요. 다른 사진으로 시도해 주세요." : activeImageResult?.error ?? "일부 게시글을 불러오지 못했습니다."}</p>
@@ -504,7 +482,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
             )}
           </div>
           <p className={styles.photoCredit}>
-            예시 사진 출처 · 경찰청 <a href="https://www.data.go.kr/data/15057670/openapi.do">포털기관</a> 및{" "}
+            사진 출처 · 경찰청 <a href="https://www.data.go.kr/data/15057670/openapi.do">포털기관</a> 및{" "}
             <a href="https://www.data.go.kr/data/15058696/openapi.do">경찰관서 습득물 정보</a>
           </p>
         </section>

@@ -4,6 +4,8 @@ import { cookies } from "next/headers";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { PhotoPost } from "@/components/find-you/photo-post";
+import { exampleDetail } from "@/lib/example-catalog";
 import { PostChatButton } from "@/components/find-you/post-chat-button";
 import styles from "@/components/find-you/post-detail.module.css";
 import { backendOrigin } from "@/lib/backend-origin";
@@ -13,6 +15,8 @@ export const metadata: Metadata = { title: "습득글 상세" };
 
 export default async function FoundPostPage({ params }: { params: Promise<{ itemId: string }> }) {
   const { itemId } = await params;
+  const post = exampleDetail("found", itemId);
+  if (post) return <PhotoPost post={post} />;
   const session = (await cookies()).get("find_you_session");
   const response = await fetch(`${backendOrigin()}/api/found-items/${encodeURIComponent(itemId)}`, {
     cache: "no-store",

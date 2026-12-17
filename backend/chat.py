@@ -6,7 +6,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from . import auth
+from . import auth, gallery
 from .claims import ensure_item_editable, remove_pending_candidate
 from .db import public_data_published
 from .dependencies import DB, write_transaction
@@ -59,26 +59,29 @@ class SendMessage(BaseModel):
 
 
 PUBLIC_POST = "((i.kind = 'lost' AND i.consent_to_publish = 1) OR (i.kind = 'found' AND i.found_summary_public = 1))"
-ChatPostColumn = Literal["item_id", "reference_item_id"]
+ChatPostColumn = Literal["item_id", "reference_item_id", "gallery_id"]
 
 
 CHAT_SUMMARY_QUERY = f"""
     SELECT c.chat_id, c.item_title, c.updated_at,
-           peer.display_name AS peer_name,
-           i.item_id IS NOT NULL OR public_reference.item_id IS NOT NULL AS can_send,
-           COALESCE(i.kind, CASE WHEN c.reference_item_id IS NOT NULL THEN 'found' END) AS item_kind,
+           CASE WHEN c.gallery_id IS NOT NULL AND c.visitor_id = :actor
+                THEN '게시판 담당자' ELSE peer.display_name END AS peer_name,
+           i.item_id IS NOT NULL OR public_reference.item_id IS NOT NULL OR g.item_id IS NOT NULL AS can_send,
+           COALESCE(i.kind, g.kind, CASE WHEN c.reference_item_id IS NOT NULL THEN 'found' END) AS item_kind,
            i.status AS item_status,
            CASE WHEN i.owner_id = :actor AND i.status IN ('searching', 'held') THEN
                CASE WHEN EXISTS (
                    SELECT 1 FROM claims c2 WHERE c2.approved_item_id = i.item_id AND c2.status = 'approved'
                ) THEN 'review' ELSE 'available' END
            END AS completion,
-           CASE WHEN {PUBLIC_POST} THEN i.item_id ELSE public_reference.item_id END AS public_item_id,
-           CASE WHEN {PUBLIC_POST} THEN i.kind WHEN public_reference.item_id IS NOT NULL THEN 'found' END AS public_item_kind,
+           CASE WHEN {PUBLIC_POST} THEN i.item_id ELSE COALESCE(g.item_id, public_reference.item_id) END AS public_item_id,
+           CASE WHEN {PUBLIC_POST} THEN i.kind WHEN public_reference.item_id IS NOT NULL THEN 'found'
+                ELSE g.kind END AS public_item_kind,
            substr(latest.body, 1, 120) AS latest_message
     FROM chats c
     JOIN users peer ON peer.user_id = CASE WHEN c.owner_id = :actor THEN c.visitor_id ELSE c.owner_id END
     LEFT JOIN items i ON i.item_id = c.item_id
+    LEFT JOIN gallery_posts g ON g.item_id = c.gallery_id AND g.active = 1
     LEFT JOIN reference_found_photos public_reference ON public_reference.item_id = c.reference_item_id
         AND public_reference.clear_thumbnail = 1
         AND EXISTS (SELECT 1 FROM catalog_settings WHERE name = 'publish_public_data')
@@ -141,6 +144,15 @@ def _chat_post(db: Connection, item_id: str, kind: Literal["lost", "found"], act
         if post["owner_id"] == actor:
             raise HTTPException(status_code=409, detail="내가 작성한 글의 대화는 채팅 목록에서 확인할 수 있어요.")
         return post, "item_id"
+    if post is None:
+        board_post = db.execute(
+            "SELECT title FROM gallery_posts WHERE item_id = ? AND kind = ? AND active = 1",
+            (item_id, kind),
+        ).fetchone()
+        if board_post is not None:
+            if gallery.contact_id(db) == actor:
+                raise HTTPException(status_code=409, detail="이 글의 문의는 채팅 목록에서 확인할 수 있어요.")
+            return board_post, "gallery_id"
     if post is None and kind == "found" and public_data_published(db):
         reference = db.execute(
             """SELECT r.title FROM reference_found_items r JOIN reference_found_photos p USING (item_id)
@@ -178,7 +190,12 @@ def _start_chat(
     actor = auth.require_user(request, db, write=True)["user_id"]
     with write_transaction(db):
         post, post_column = _chat_post(db, item_id, kind, actor)
-        owner_id = post["owner_id"] if post_column == "item_id" else _reference_author(db, item_id)
+        if post_column == "gallery_id":
+            owner_id = gallery.recipient(db)
+        elif post_column == "reference_item_id":
+            owner_id = _reference_author(db, item_id)
+        else:
+            owner_id = post["owner_id"]
         db.execute(
             f"""INSERT INTO chats (chat_id, {post_column}, item_title, owner_id, visitor_id, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT({post_column}, visitor_id) DO NOTHING""",

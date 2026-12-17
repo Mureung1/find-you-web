@@ -4,6 +4,7 @@ import { ArrowLeft, MessageCircle } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "@/hooks/use-session";
+import { exampleDetail } from "@/lib/example-catalog";
 import { ApiError, foundItemPath, lostItemPath, postApi, requestApi } from "@/lib/find-you";
 import { ChatComposer } from "./chat-composer";
 import styles from "./chat-panel.module.css";
@@ -24,6 +25,12 @@ type ChatSummary = {
 
 type Message = { message_id: number; body: string; mine: boolean; created_at: string };
 type History = { chat: ChatSummary; messages: Message[]; has_older: boolean };
+
+function peerLabel(chat: ChatSummary, isContact?: boolean) {
+  if (!isContact && chat.public_item_kind && chat.public_item_id &&
+      exampleDetail(chat.public_item_kind, chat.public_item_id)) return null;
+  return chat.peer_name;
+}
 
 const seoulTime = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
@@ -73,7 +80,6 @@ export function ChatInbox() {
   return (
     <main className={`shell ${styles.page}`}>
       <h1><MessageCircle size={25} aria-hidden />채팅</h1>
-      {session?.user?.is_gallery_contact && <p>이 계정으로 게시판 담당자 문의를 받고 있어요.</p>}
       <section className={styles.panel} aria-label="채팅 목록">
         {session === undefined ? <p className={styles.empty} role="status">로그인 상태를 확인하고 있어요.</p>
           : !session?.user || (error instanceof ApiError && error.status === 401) ? <SignIn />
@@ -85,17 +91,22 @@ export function ChatInbox() {
                 <Link className="secondary-button" href="/lost">분실글 보기</Link>
               </div>}
               {!!chats?.length && <ul className={styles.inbox}>
-                {chats.map((chat) => <li key={chat.chat_id}>
-                  <Link href={`/chat/${encodeURIComponent(chat.chat_id)}`} className={styles.thread}>
-                    <span className={styles.threadIcon}><MessageCircle size={20} aria-hidden /></span>
-                    <div>
-                      <strong>{chat.peer_name}</strong>
-                      <span>{chat.item_title}</span>
-                      {chat.latest_message && <p>{chat.latest_message}</p>}
-                    </div>
-                    <time dateTime={chat.updated_at}>{seoulTime.format(new Date(chat.updated_at))}</time>
-                  </Link>
-                </li>)}
+                {chats.map((chat) => {
+                  const peer = peerLabel(chat, session.user?.is_gallery_contact);
+                  return (
+                    <li key={chat.chat_id}>
+                      <Link href={`/chat/${encodeURIComponent(chat.chat_id)}`} className={styles.thread}>
+                        <span className={styles.threadIcon}><MessageCircle size={20} aria-hidden /></span>
+                        <div>
+                          <strong>{peer ?? chat.item_title}</strong>
+                          {peer && <span>{chat.item_title}</span>}
+                          {chat.latest_message && <p>{chat.latest_message}</p>}
+                        </div>
+                        <time dateTime={chat.updated_at}>{seoulTime.format(new Date(chat.updated_at))}</time>
+                      </Link>
+                    </li>
+                  );
+                })}
               </ul>}
             </>}
       </section>
@@ -178,6 +189,7 @@ export function ChatRoom({ chatId }: { chatId: string }) {
   }
 
   const chat = history?.chat;
+  const peer = chat && peerLabel(chat, session?.user?.is_gallery_contact);
   const completedLabel = chat?.item_kind === "found" ? "반환 완료" : "찾음 완료";
   const statusLabel = chat?.item_status === "returned" ? completedLabel
     : chat?.item_status === "held" ? "보관 중" : chat?.item_status === "searching" ? "찾는 중" : null;
@@ -195,7 +207,7 @@ export function ChatRoom({ chatId }: { chatId: string }) {
               {error?.message ?? "메시지를 불러오는 중이에요."}
             </p> : <>
               <header className={styles.roomHeader}>
-                <div><h2>{chat.peer_name}</h2><p>{chat.item_title}</p></div>
+                <div><h2>{peer ?? chat.item_title}</h2>{peer && <p>{chat.item_title}</p>}</div>
                 {publicPostUrl && <Link className="text-button" href={publicPostUrl}>
                   {chat.public_item_kind === "found" ? "습득글 보기" : "분실글 보기"}
                 </Link>}
@@ -219,7 +231,7 @@ export function ChatRoom({ chatId }: { chatId: string }) {
                 {!history.messages.length && <p className={styles.empty}>첫 메시지를 보내 보세요.</p>}
                 <ul className={styles.messages} aria-label="대화 내용">
                   {history.messages.map((message) => <li key={message.message_id} data-mine={message.mine}>
-                    <p><span className="sr-only">{message.mine ? "나" : chat.peer_name} </span>{message.body}</p>
+                    <p><span className="sr-only">{message.mine ? "나" : peer ?? "상대방"} </span>{message.body}</p>
                     <time dateTime={message.created_at}>{seoulTime.format(new Date(message.created_at))}</time>
                   </li>)}
                 </ul>

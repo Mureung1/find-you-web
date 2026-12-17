@@ -35,7 +35,6 @@ export function PhotoPost({ post }: { post: NonNullable<ReturnType<typeof exampl
           </section>
           <div className={styles.contact}>
             <PostChatButton itemId={post.id} kind={kind} managed />
-            <p className={styles.muted}>게시판 담당자와의 1:1 채팅입니다.</p>
           </div>
           <details className={styles.sources}>
             <summary>출처 및 게시글 정보</summary>

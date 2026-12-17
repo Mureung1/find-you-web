@@ -362,6 +362,10 @@ class LiveAPI(unittest.TestCase):
             ("민트 교통카드", "demo-lost-04"),
             ("퍼플 배낭", "demo-lost-05"),
             ("GREY 목도리", "demo-lost-06"),
+            ("회색 넥 워머", "demo-lost-06"),
+            ("브라운 월렛", "demo-lost-02"),
+            ("흰색 이어버드", "demo-lost-01"),
+            ("보라색 책가방", "demo-lost-05"),
         ]
         for query, expected in aliases:
             with self.subTest(query=query):

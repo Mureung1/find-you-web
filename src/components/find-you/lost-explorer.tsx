@@ -8,7 +8,8 @@ import { rankPhotos } from "@/lib/photo-search";
 import { useLocations } from "@/hooks/use-locations";
 import { useSession } from "@/hooks/use-session";
 import { suggestedItemKeywords } from "@/lib/catalog-keywords";
-import { examplePage, type ExamplePage } from "@/lib/example-catalog";
+import { descriptionQuery, examplePage, type ExamplePage } from "@/lib/example-catalog";
+import { cleanQuery, closestItem } from "@/lib/text-search";
 import { ApiError, categories, type Category, type FoundItem, foundItemPath, foundPageSize, foundStatusLabels, foundThumbnailUrl, type LostItem, lostItemPath, lostItemPhoto, requestApi } from "@/lib/find-you";
 import { AccountLink } from "./account-link";
 import { ExampleBoard } from "./example-board";
@@ -121,7 +122,8 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
 }) {
   const [keywordDraft, setKeywordDraft] = useState("");
   const [category, setCategory] = useState<CategoryGroup | null>(null);
-  const [request, setRequest] = useState<SearchRequest>();
+  const [submitted, setRequest] = useState<SearchRequest>();
+  const [semantic, setSemantic] = useState<{ query: string; item?: string; failed?: boolean }>();
   const [lostResult, setLostResult] = useState<SearchResult<LostItem>>();
   const [foundResult, setFoundResult] = useState<FoundSearchResult>();
   const [foundPage, setFoundPage] = useState(0);
@@ -141,7 +143,16 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
   const ownerId = view === "lost" ? undefined : session?.user?.user_id;
   const publicFoundPhotoSearch = session?.public_found_image_search_available === true;
   const canSearchFoundPhotos = Boolean(ownerId || publicFoundPhotoSearch);
-  const filters = request?.filters ?? defaults;
+  const filters = submitted?.filters ?? defaults;
+  const query = cleanQuery(filters.q);
+  const description = useMemo(() => descriptionQuery(query), [query]);
+  const result = semantic?.query === query ? semantic : undefined;
+  const meaning = result?.item;
+  const request = useMemo(() => {
+    if (!submitted) return undefined;
+    const q = meaning ? [description?.color, meaning].filter(Boolean).join(" ") : query;
+    return { filters: { ...submitted.filters, q } };
+  }, [submitted, query, description, meaning]);
   const activeView = views[view];
 
   useEffect(() => {
@@ -218,6 +229,17 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
   const foundItems = view === "lost" ? [] : !request && !category && foundPage === 0 ? initialFoundItems
     : foundResult && foundResult.request === request && foundResult.category === category && foundResult.page === foundPage
       ? foundResult.items : undefined;
+  const compareText = !photo && description && !result && lostItems?.length === 0 && foundItems?.length === 0;
+  useEffect(() => {
+    if (!compareText || !description) return;
+    const controller = new AbortController();
+    closestItem(description.text, controller.signal).then(item => {
+      if (!controller.signal.aborted) setSemantic({ query, item: item ?? undefined });
+    }).catch(() => {
+      if (!controller.signal.aborted) setSemantic({ query, failed: true });
+    });
+    return () => controller.abort();
+  }, [compareText, description, query]);
   const nextFoundPage = (foundItems?.length ?? 0) > foundPageSize;
   const activeImageResult = photo && imageResult?.photo === photo && imageResult.request === request
     && imageResult.ownerId === ownerId && imageResult.category === category ? imageResult : undefined;
@@ -228,7 +250,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
   const items = category ? combined.filter((item) => category.categories.includes(item.category)) : combined;
   const ranking = ranked?.preview === photo?.preview ? ranked : undefined;
   const loadingItems = photo ? !ranking || Boolean(photo.includeUploads && !activeImageResult)
-    : lostItems === undefined || foundItems === undefined;
+    : compareText || lostItems === undefined || foundItems === undefined;
   const searchFailed = photo ? ranking?.error || activeImageResult?.items === null : lostItems === null || foundItems === null;
   const neighborhood = filters.region ? `${regionPrefix}${filters.region}` : filters.location_id;
   const neighborhoodName = filters.region || locations.find(({ location_id }) => location_id === filters.location_id)?.dong;
@@ -239,8 +261,8 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
   const examples = useMemo(() => {
     if (photo && !ranking) return null;
     if (!photo && !request && !category && samplePage === 0) return initialExamples;
-    return examplePage(view, samplePage, filters, category?.categories, ranking?.order);
-  }, [photo, ranking, request, category, initialExamples, view, samplePage, filters]);
+    return examplePage(view, samplePage, request?.filters, category?.categories, ranking?.order);
+  }, [photo, ranking, request, category, initialExamples, view, samplePage]);
   const hasExamples = Boolean(examples?.total);
   const showCount = !loadingItems && !searchFailed;
   const partialCount = !photo && (nextFoundPage || foundPage > 0);
@@ -252,6 +274,7 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
   const showRail = !photo && suggestions.length > 0;
 
   function applySearch(query: string) {
+    if (result?.failed) setSemantic(undefined);
     setFoundPage(0);
     setSamplePage(0);
     setRequest({ filters: { ...filters, q: query } });
@@ -384,6 +407,8 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
             </div>
           </div>
           {photoValidation && <p className={styles.locationError} role="alert">{photoValidation}</p>}
+          {!photo && meaning && <p role="status">설명과 의미가 가까운 ‘{meaning}’ 게시글을 찾았어요.</p>}
+          {!photo && result?.failed && <p role="alert">의미 검색을 불러오지 못했어요. 물건 이름으로 검색하거나 다시 시도해 주세요.</p>}
           {photo && <div className={styles.imageSearchSummary}>
             <Image src={photo.preview} alt="검색에 사용한 사진" width={42} height={42} unoptimized />
             <div>
@@ -435,7 +460,8 @@ export function LostExplorer({ initialItems, initialFoundItems, initialExamples,
           <div className={styles.workspace} data-rail={showRail || undefined}>
             <div aria-busy={loadingItems}>
               {loadingItems && items.length === 0 && <p className={styles.resultMessage} role="status">
-                {!photo ? "게시글을 불러오는 중입니다." : ranking ? "등록글을 검색하고 있어요…"
+                {compareText ? "설명과 비슷한 물건을 찾고 있어요. 처음에는 약 123MB를 내려받습니다."
+                  : !photo ? "게시글을 불러오는 중입니다." : ranking ? "등록글을 검색하고 있어요…"
                   : progress === 100 ? "기기에서 사진을 분석하고 있어요…" : `사진 분석 준비 중 · ${progress}%`}
               </p>}
               {searchFailed && <div className={styles.resultMessage} role="alert">

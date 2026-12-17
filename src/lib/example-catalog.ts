@@ -1,5 +1,6 @@
 import gallery from "../../backend/fixtures/photo-gallery.json";
 import { categories, type Category, type Location } from "./find-you";
+import { normalizeItem } from "./text-search";
 
 export type ExampleKind = "lost" | "found";
 export type ExamplePost = {
@@ -46,10 +47,9 @@ function hash(text: string) {
 }
 
 function normalize(text: string) {
-  return text.normalize("NFKC").toLowerCase()
-    .replace(/(?:헤드|해드)\s*(?:셋|폰)|headphones?|headset/g, "헤드폰")
-    .replace(/검은색?|검정색?|블랙|black|흑색/g, "검정색")
-    .replace(/하얀색?|화이트|white|아이보리/g, "흰색")
+  return normalizeItem(text)
+    .replace(/검은색?|검정색?|블랙|black|흑색|새?까만|까망/g, "검정색")
+    .replace(/하얀색?|하양|화이트|white|ivory|아이보리|흰(?!색)/g, "흰색")
     .replace(/파랑색?|블루(?!투스)|blue/g, "파란색")
     .replace(/녹색|그린|민트|green/g, "초록색")
     .replace(/회색|그레이|gr[ae]y/g, "회색")
@@ -71,6 +71,20 @@ const posts = (gallery as Omit<ExamplePost, "place" | "date">[]).map(item => {
   };
 });
 const postsById = new Map(posts.map(post => [post.id, post]));
+const searchable = new Map(posts.map(post => [post.id, normalize([
+  post.color, post.name, categories[post.category].label, post.location.region, post.location.dong, post.place,
+].join(" ")).replace(/\s+/g, "")]));
+const colors = new Set(posts.map(post => normalize(post.color)));
+
+// Don't download the encoder for a dictionary, place or literal match.
+export function descriptionQuery(query: string) {
+  const words = normalize(query).split(/\s+/).filter(Boolean);
+  if (!words.length || [...searchable.values()].some(text => words.every(word => text.includes(word)))) return;
+  const color = words.find(word => colors.has(word));
+  const text = query.split(/\s+/).filter(word => normalize(word) !== color).join(" ");
+  if (text.replace(/[^가-힣]/g, "").length < 4 || !/\s|(?:는|할|을|때|용|거|것|담|끼|쓰|입|듣|보는)/.test(text)) return;
+  return { text, color };
+}
 
 export function exampleDetail(kind: ExampleKind, id: string) {
   const post = postsById.get(id);
@@ -84,6 +98,8 @@ export function examplePage(
   filters: Filters = { q: "", region: "", location_id: "" }, selected?: Category[], order?: string[],
 ): ExamplePage {
   const words = normalize(filters.q).trim().split(/\s+/).filter(Boolean);
+  const specific = filters.q.replace(/\s+/g, "").replace(/배낭|책가방/g, "백팩")
+    .match(/백팩|크로스백|핸드백|토트백|에코백|아이폰|갤럭시(?!워치|탭)|선글라스|반지갑|장지갑|장우산|단우산|스마트워치|유선이어폰|무선이어폰/)?.[0];
   const ranked = order ? order.map(id => postsById.get(id)).filter(post => post !== undefined) : posts;
   const matches = ranked.filter(post => {
     if (view !== "all" && post.kind !== view) return false;
@@ -91,10 +107,15 @@ export function examplePage(
     if (filters.location_id && filters.location_id !== post.location.location_id) return false;
     if (filters.region && filters.region !== post.location.region) return false;
     if (!words.length) return true;
-    const text = normalize([post.color, post.name, categories[post.category].label,
-      post.location.region, post.location.dong, post.place].join(""));
+    if (specific && !post.name.replace(/\s+/g, "").includes(specific)) return false;
+    const text = searchable.get(post.id)!;
     return words.every(word => text.includes(word));
   });
+  if (!order && words.length) {
+    const literal = filters.q.replace(/\s+/g, "");
+    const exact = (post: ExamplePost) => Number((post.color + post.name).replace(/\s+/g, "").includes(literal));
+    matches.sort((a, b) => exact(b) - exact(a));
+  }
   const start = page * examplePageSize;
   return { total: matches.length, posts: matches.slice(start, start + examplePageSize) };
 }

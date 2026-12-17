@@ -52,6 +52,10 @@ $env:FIND_YOU_GOOGLE_CLIENT_ID = '발급받은 웹용 Client ID'
 
 ## 등록 사진으로 설명 만들기
 
+발표용 사진 검색은 아래의 서버 모델 설정 없이 쓸 수 있습니다. 홈의 **예시 사진으로 검색**은 검색 목록에 들어 있지 않은 검정색 헤드폰 사진을 사용합니다. **사진 저장**으로 테스트 파일을 받을 수 있습니다. 처음 검색할 때 브라우저가 모델과 실행 파일 약 101MB를 내려받아 캐시합니다. 예시 글 32건만 이 모델로 비교합니다. [시연용 사진 검색 계약](docs/matching-contract.md#브라우저-사진-검색-시연)
+
+모델은 같은 저장소의 `photo-model-int8` 브랜치에 별도로 보관합니다. 로컬에서 재생성하려면 Python 환경에 numpy, onnx, safetensors를 설치하고 `python scripts/export-photo-model.py temp/team-photo-model/open_clip_model.safetensors temp/vision-assets`를 실행합니다. 이 스크립트는 이미지 인코더의 가중치를 INT8로 변환해 11개 파일로 나눕니다.
+
 분실물·습득물 등록에서 사진 한 장을 고르면 물건 종류와 이름이 자동 입력되고 눈에 보이는 특징의 한국어 설명이 표시됩니다. 분실물은 사진의 EXIF에 원본 촬영일이 있으면 분실일에 넣습니다. 실제 분실일이 다르거나 촬영일이 없으면 직접 입력합니다. 습득물은 설명을 비공개 식별 특징에도 추가할 수 있습니다. 분석용 사진은 서버 메모리에서 처리합니다.
 
 [팀원과 동일한 OpenCLIP 모델의 고정 버전](https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K/tree/1a25a446712ba5ee05982a381eed697ef9b435cf)에서 `open_clip_config.json`과 `open_clip_model.safetensors`를 `temp/team-photo-model`에 내려받습니다. CPU 환경에서는 아래와 같이 의존성을 설치하고 FastAPI를 시작합니다.

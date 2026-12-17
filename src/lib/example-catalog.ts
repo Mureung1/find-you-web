@@ -1,4 +1,4 @@
-import { exampleItems } from "./example-items";
+import gallery from "./photo-gallery.json";
 import { categories, type Category, type Location } from "./find-you";
 
 export type ExampleKind = "lost" | "found";
@@ -9,20 +9,12 @@ export type ExamplePost = {
   category: Category;
   name: string;
   color: string;
+  source: "portal" | "police";
   date: string;
   place: string;
 };
 export type ExamplePage = { posts: ExamplePost[]; total: number };
 export const examplePageSize = 24;
-
-const colors = [
-  "검정색", "흰색", "남색", "파란색", "초록색", "빨간색",
-  "보라색", "회색", "갈색", "분홍색", "베이지색", "노란색",
-];
-const referenceColors = new Map([
-  ["무선 이어폰", "흰색"], ["장지갑", "갈색"], ["접이식 우산", "검정색"],
-  ["교통카드", "초록색"], ["백팩", "보라색"], ["목도리", "회색"],
-]);
 
 // The dates belong to a fixed fictional period. An example never becomes a new report on refresh.
 const dates = Array.from({ length: 90 }, (_, day) =>
@@ -68,118 +60,37 @@ function normalize(text: string) {
     .replace(/노랑색?|옐로우|yellow/g, "노란색");
 }
 
-function colorFor(index: number, shift: number) {
-  const reference = referenceColors.get(exampleItems[index].name);
-  return shift === 0 && reference ? reference : colors[(index + shift) % colors.length];
-}
 
-const variants = colors.map((_, shift) => exampleItems.map((item, index) => {
-  const color = colorFor(index, shift);
-  const terms = [item.name, ...(item.aliases ?? []), categories[item.category].label];
+const posts = (gallery as Omit<ExamplePost, "place" | "date">[]).map(item => {
+  const seed = hash(item.id);
+  const scene = scenes[seed % scenes.length];
   return {
-    index, category: item.category,
-    text: terms.map(term => normalize(color + term).replace(/\s/g, "")).join(" "),
-    featured: referenceColors.has(item.name),
+    ...item, date: dates[seed % dates.length], place: scene[0],
+    description: item.kind === "lost" ? scene[1] : scene[2],
   };
-}));
+});
 
-function variantFor(seed: number) {
-  // Give the six illustrated items a regular place among the other color variations.
-  return seed % 4 === 0 ? 0 : 1 + ((seed >>> 8) % (colors.length - 1));
-}
-
-function sceneFor(seed: number) {
-  return scenes[(seed >>> 10) % scenes.length];
-}
-
-function makePost(location: Location, kind: ExampleKind, index: number): ExamplePost {
-  const item = exampleItems[index];
-  const color = colorFor(index, variantFor(hash(location.location_id + kind)));
-  const seed = hash(location.location_id + kind + item.name);
-  return {
-    kind, location, name: item.name, category: item.category, color,
-    id: `${location.location_id}-${index}`,
-    date: dates[seed % dates.length],
-    place: sceneFor(seed)[0],
-  };
-}
-
-export function exampleDetail(locations: Location[], kind: ExampleKind, id: string) {
-  const separator = id.lastIndexOf("-");
-  const locationId = id.slice(0, separator);
-  const location = locations.find(entry => entry.location_id === locationId);
-  const index = Number(id.slice(separator + 1));
-  const item = exampleItems[index];
-  if (!location || !item || id !== `${location.location_id}-${index}`) return null;
-  const post = makePost(location, kind, index);
-  const seed = hash(location.location_id + kind + item.name);
-  const scene = sceneFor(seed);
-  const hour = 9 + ((seed >>> 18) % 11);
-  const time = hour < 12 ? `오전 ${hour}시` : hour === 12 ? "낮 12시" : `오후 ${hour - 12}시`;
-  const description = `${time}쯤 ` + (kind === "lost" ? `${scene[1]} ${item.detail}` : scene[2]);
-  return { ...post, description };
+export function exampleDetail(kind: ExampleKind, id: string) {
+  return posts.find(post => post.kind === kind && post.id === id);
 }
 
 type Filters = { q: string; region: string; location_id: string };
-const kinds = ["lost", "found"] as const;
 
 export function examplePage(
-  locations: Location[], view: ExampleKind | "all", page: number,
-  filters: Filters = { q: "", region: "", location_id: "" }, selected?: Category[],
+  view: ExampleKind | "all", page: number,
+  filters: Filters = { q: "", region: "", location_id: "" }, selected?: Category[], order?: string[],
 ): ExamplePage {
   const words = normalize(filters.q).trim().split(/\s+/).filter(Boolean);
-  const towns = locations.filter(location =>
-    (!filters.location_id || location.location_id === filters.location_id)
-    && (!filters.region || location.region === filters.region));
-  const boards = view === "all" ? kinds : [view];
-  const places = towns.flatMap(location => boards.map(kind => ({ location, kind, order: hash(kind + location.location_id) })))
-    .sort((a, b) => a.order - b.order);
-
-  // Only the color rotation and non-location terms affect which items match.
-  // A nationwide search can share a dozen short lists across thousands of towns.
-  const matches = new Map<string, number[]>();
-  const rows: { location: Location; kind: ExampleKind; choices: number[]; start: number }[] = [];
-  let total = 0;
-  const referenceCount = !words.length && !selected ? referenceColors.size : 0;
-  let featured = 0;
-  for (const { location, kind } of places) {
-    const address = (location.region + location.dong).replace(/\s/g, "");
-    const remaining = words.filter(word => !address.includes(word));
-    const shift = variantFor(hash(location.location_id + kind));
-    const key = shift + ":" + remaining.join(" ");
-    let choices = matches.get(key);
-    if (!choices) {
-      choices = variants[shift].filter(item =>
-        (!selected || selected.includes(item.category)) && remaining.every(word => item.text.includes(word)))
-        .sort((left, right) => Number(right.featured) - Number(left.featured))
-        .map(item => item.index);
-      matches.set(key, choices);
-    }
-    if (!choices.length) continue;
-    // Rotate the first object in each town, mixing categories and avoiding repeated reference photos.
-    if (rows.length % examplePageSize === 0) featured = 0;
-    const start = shift === 0 && featured < referenceCount
-      ? featured++
-      : referenceCount + (rows.length * 37 + 7) % (choices.length - referenceCount);
-    rows.push({ location, kind, choices, start });
-    total += choices.length;
-  }
-
-  // Round-robin by town, constructing only the requested page of full posts.
-  const posts: ExamplePost[] = [];
-  let skip = page * examplePageSize;
-  if (skip >= total) return { posts, total };
-  for (let round = 0; round < exampleItems.length; round++) {
-    for (const row of rows) {
-      if (round >= row.choices.length) continue;
-      if (skip > 0) {
-        skip--;
-        continue;
-      }
-      const index = row.choices[(row.start + round) % row.choices.length];
-      posts.push(makePost(row.location, row.kind, index));
-      if (posts.length === examplePageSize) return { posts, total };
-    }
-  }
-  return { posts, total };
+  const ranked = order ? order.flatMap(id => posts.filter(p => p.id === id)) : posts;
+  const matches = ranked.filter(post => {
+    if (view !== "all" && post.kind !== view) return false;
+    if (selected && !selected.includes(post.category)) return false;
+    if (filters.location_id && filters.location_id !== post.location.location_id) return false;
+    if (filters.region && filters.region !== post.location.region) return false;
+    const text = normalize([post.color, post.name, categories[post.category].label,
+      post.location.region, post.location.dong, post.place].join(""));
+    return words.every(word => text.includes(word));
+  });
+  const start = page * examplePageSize;
+  return { total: matches.length, posts: matches.slice(start, start + examplePageSize) };
 }

@@ -5,16 +5,15 @@ import { examplePageSize, type ExamplePage } from "@/lib/example-catalog";
 import { ExampleVisual } from "./example-visual";
 import styles from "./lost-explorer.module.css";
 
-export function ExampleBoard({ examples, page, onPage, disabled }: {
+export function ExampleBoard({ examples, page, onPage }: {
   examples: ExamplePage;
   page: number;
   onPage: (page: number) => void;
-  disabled: boolean;
 }) {
   const heading = useRef<HTMLElement>(null);
   const pages = Math.ceil(examples.total / examplePageSize);
   function changePage(next: number) {
-    if (disabled || next < 0 || next >= pages || !Number.isInteger(next)) return;
+    if (next < 0 || next >= pages || !Number.isInteger(next)) return;
     onPage(next);
     heading.current?.focus({ preventScroll: true });
     heading.current?.scrollIntoView({ block: "start" });
@@ -31,7 +30,7 @@ export function ExampleBoard({ examples, page, onPage, disabled }: {
           <li key={post.kind + post.id}>
             <Link className={styles.card} href={`/examples/${post.kind}/${post.id}`} prefetch={false}>
               <span className={styles.cardIcon}>
-                <ExampleVisual name={post.name} color={post.color} category={post.category} />
+                <ExampleVisual post={post} />
                 <span className={styles.status}>{post.kind === "lost" ? "분실" : "습득"} 예시</span>
               </span>
               <span className={styles.cardContent}>
@@ -50,18 +49,18 @@ export function ExampleBoard({ examples, page, onPage, disabled }: {
       </ul>
       {pages > 1 && (
         <nav className={styles.examplePages} aria-label="예시 게시글 페이지">
-          <button type="button" className="secondary-button" disabled={disabled || page === 0}
+          <button type="button" className="secondary-button" disabled={page === 0}
             onClick={() => changePage(page - 1)}>이전</button>
           <form onSubmit={event => {
             event.preventDefault();
             changePage(Number(new FormData(event.currentTarget).get("page")) - 1);
           }}>
             <input key={page} aria-label="이동할 예시 페이지" name="page" type="number" inputMode="numeric"
-              defaultValue={page + 1} required min={1} max={pages} disabled={disabled} />
+              defaultValue={page + 1} required min={1} max={pages} />
             <span> / {pages.toLocaleString("ko-KR")}</span>
-            <button type="submit" disabled={disabled}>이동</button>
+            <button type="submit">이동</button>
           </form>
-          <button type="button" className="secondary-button" disabled={disabled || page === pages - 1}
+          <button type="button" className="secondary-button" disabled={page === pages - 1}
             onClick={() => changePage(page + 1)}>다음</button>
         </nav>
       )}

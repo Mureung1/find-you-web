@@ -5,7 +5,6 @@ import { notFound } from "next/navigation";
 import { ExampleVisual } from "@/components/find-you/example-visual";
 import styles from "@/components/find-you/post-detail.module.css";
 import { exampleDetail } from "@/lib/example-catalog";
-import { loadExampleLocations } from "@/lib/example-locations";
 import { categories } from "@/lib/find-you";
 
 export const metadata: Metadata = {
@@ -16,12 +15,7 @@ export const metadata: Metadata = {
 export default async function ExamplePage({ params }: { params: Promise<{ kind: string; itemId: string }> }) {
   const { kind, itemId } = await params;
   if (kind !== "lost" && kind !== "found") notFound();
-  const locations = await loadExampleLocations();
-  if (!locations) return <main className="shell form-page">
-    <h1>예시 글의 동네 정보를 불러오지 못했어요.</h1>
-    <Link href={`/${kind}`} className="secondary-button">게시판으로</Link>
-  </main>;
-  const post = exampleDetail(locations, kind, itemId);
+  const post = exampleDetail(kind, itemId);
   if (!post) notFound();
   const action = kind === "lost" ? "분실" : "습득";
   return (
@@ -31,7 +25,7 @@ export default async function ExamplePage({ params }: { params: Promise<{ kind: 
       </Link>
       <article className={styles.post}>
         <figure className={styles.visual}>
-          <ExampleVisual name={post.name} color={post.color} category={post.category} />
+          <ExampleVisual post={post} />
         </figure>
         <div className={styles.content}>
           <div>
@@ -48,7 +42,12 @@ export default async function ExamplePage({ params }: { params: Promise<{ kind: 
             <h2>{action} 상황</h2>
             <p>{post.description}</p>
           </section>
-          <p className={styles.muted}>서비스 체험용으로 만든 가상의 글입니다. 사진과 그림은 참고용입니다.</p>
+          <p className={styles.muted}>동네와 상황은 시연용으로 구성했습니다. 사진 출처는{" "}
+            <a className="underline" href={post.source === "portal"
+              ? "https://www.data.go.kr/data/15057670/openapi.do"
+              : "https://www.data.go.kr/data/15058696/openapi.do"}>
+              경찰청 {post.source === "portal" ? "포털기관" : "경찰관서"} 습득물 정보
+            </a>입니다.</p>
         </div>
       </article>
     </main>
